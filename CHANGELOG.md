@@ -5,6 +5,58 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 
+## [26.11.3] - 2026-11-29
+
+### Fixed
+
+- Hugging Face model search could appear to hang for minutes (or until the UI gave up) on
+  networks with broken IPv6: huggingface.co resolves to several IPv6 and IPv4 addresses and
+  each request walked every dead IPv6 address before reaching IPv4, and the search issued
+  its requests back to back with a fresh client each time, multiplying the wait. The Hub API
+  now uses one shared client with a keep-alive pool and an IPv4 transport (huggingface.co is
+  dual-stack, so nothing is lost; a broken-IPv6 network gets a fast, clear error instead of
+  a hang), and the tagged search and official-org sweep run in parallel. Measured on an
+  affected network: 6 minutes → 0.4 s per search. A network-level failure now returns a
+  distinct "could not reach Hugging Face" message instead of a bare "search failed".
+- Settings: the OVMS version list is fetched automatically again when the tab is first
+  opened (a regression from the previous release broke the trigger, leaving the empty
+  "fetch the version list first" placeholder).
+
+### Changed
+
+- Settings: the OVMS runtime section is reorganized — recommended install first, the list of
+  installed runtimes right below it, one quiet housekeeping line (total size, keep-count,
+  refresh) and the manual version picker folded at the bottom as advanced settings.
+
+### Added
+
+- Recommended runtime path for beginners: a prominent "Install recommended runtime
+  (latest stable)" button in Settings that installs the newest stable OVMS build without
+  picking anything; the manual channel/version picker moved into an "Advanced" fold.
+- Installed runtimes are listed with their disk size (plus a total), and a Refresh button
+  picks up runtimes installed or replaced outside the app without a restart. The list also
+  refreshes whenever the window regains focus.
+- Runtimes to keep (`keep_runtimes`, default 3): after every install, runtimes beyond the
+  newest N are deleted automatically (the selected and just-installed ones are never
+  touched; in-use directories are skipped and pruned on the next install). Weekly builds
+  used to pile up until the disk filled.
+
+### Changed
+
+- Installing an OVMS runtime that is already installed and healthy is now refused (409 from
+  the API, disabled entries in the version dropdown, and a task-level guard): re-downloading
+  the same build over an existing runtime is how installs could end up half-deleted, with
+  ovms.exe present but git2.dll / libcurl-x64.dll / opencv_world4140.dll missing and OVMS
+  dying with STATUS_DLL_NOT_FOUND (0xC0000135). Broken runtimes — detected by parsing the
+  PE import tables of ovms.exe and checking every static/delay-loaded DLL next to it
+  (plus the bundled python dir, system dirs and PATH; `api-ms-*` API sets are exempt) — are
+  shown with a "broken" tag naming the missing files, cannot be selected, and remain
+  reinstallable. Starting a model on a broken runtime now fails with a clear message
+  instead of spawning an ovms.exe that immediately dies.
+- A failed `ovms --help` flag probe (e.g. the crash above) is no longer cached as an empty
+  flag list, which used to make every load drop all flags ("this build does not support
+  --rest_port..." for all of them).
+
 ## [26.11.2] - 2026-11-20
 
 ### Added
