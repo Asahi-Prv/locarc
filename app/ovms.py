@@ -26,7 +26,7 @@ from urllib.parse import quote
 import httpx
 
 from . import tasks
-from .config import DATA_DIR, MODELS_DIR, RUNTIMES_DIR
+from .config import DATA_DIR, MODELS_DIR, RUNTIMES_DIR, load_config
 from .fsutil import extract_zip_safe as _extract_zip_safe
 from .fsutil import rmtree as _rmtree
 from .fsutil import tar_safe_filter
@@ -213,6 +213,162 @@ def _find_exe(root: Path) -> Path | None:
     return best
 
 
+def _dir_size(d: Path) -> int:
+    """Total size of a runtime directory in bytes (best effort)."""
+    total = 0
+    try:
+        for root, _dirs, files in os.walk(d):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
+def _pe_import_dlls(exe: Path) -> list[str]:
+    """DLL names listed in a Windows PE's import and delay-import tables.
+
+    These are the files the loader must resolve before ovms.exe can start, so a
+    runtime missing any of them is broken even though ovms.exe itself exists
+    (seen in the wild: an interrupted re-install left a runtime without
+    git2.dll / libcurl-x64.dll / opencv_world4140.dll and OVMS died with
+    0xC0000135 STATUS_DLL_NOT_FOUND). Pure-Python header parsing; returns []
+    when the file cannot be parsed (never blocks a healthy runtime).
+    """
+    try:
+        with exe.open("rb") as f:
+            def read(off: int, n: int) -> bytes:
+                f.seek(off)
+                return f.read(n)
+
+            if read(0, 2) != b"MZ":
+                return []
+            pe_off = int.from_bytes(read(0x3C, 4), "little")
+            if read(pe_off, 4) != b"PE\x00\x00":
+                return []
+            n_sections = int.from_bytes(read(pe_off + 6, 2), "little")
+            opt_size = int.from_bytes(read(pe_off + 20, 2), "little")
+            opt = pe_off + 24
+            magic = int.from_bytes(read(opt, 2), "little")
+            if magic == 0x20B:      # PE32+
+                dd_off, base_off, base_size = opt + 112, opt + 24, 8
+            elif magic == 0x10B:    # PE32
+                dd_off, base_off, base_size = opt + 96, opt + 28, 4
+            else:
+                return []
+            image_base = int.from_bytes(read(base_off, base_size), "little")
+
+            # section table: map RVA -> file offset
+            sections = []
+            sec_off = opt + opt_size
+            for i in range(min(n_sections, 96)):
+                s = sec_off + i * 40
+                vsize = int.from_bytes(read(s + 8, 4), "little")
+                vaddr = int.from_bytes(read(s + 12, 4), "little")
+                raw = int.from_bytes(read(s + 20, 4), "little")
+                if vaddr:
+                    sections.append((vaddr, max(vsize, 1), raw))
+
+            def rva2off(rva: int) -> int | None:
+                for vaddr, vsize, raw in sections:
+                    if vaddr <= rva < vaddr + max(vsize, 0x1000):
+                        return rva - vaddr + raw
+                return None
+
+            def cstr(off: int) -> str:
+                chunk = read(off, 256)
+                return chunk.split(b"\x00", 1)[0].decode("ascii", "replace")
+
+            names: list[str] = []
+            # static imports: IMAGE_IMPORT_DESCRIPTOR (20 bytes), zero-terminated.
+            # DataDirectory[1] = Import Table ([0] is the Export Table).
+            imp_rva = int.from_bytes(read(dd_off + 8, 4), "little")
+            if imp_rva:
+                off = rva2off(imp_rva)
+                for _ in range(256):
+                    if off is None:
+                        break
+                    desc = read(off, 20)
+                    if desc == b"\x00" * 20:
+                        break
+                    name_rva = int.from_bytes(desc[12:16], "little")
+                    if name_rva:
+                        n_off = rva2off(name_rva)
+                        if n_off is not None:
+                            names.append(cstr(n_off))
+                    off += 20
+            # delay imports: IMAGE_DELAYLOAD_DESCRIPTOR (32 bytes), zero-terminated
+            del_rva = int.from_bytes(read(dd_off + 13 * 8, 4), "little")
+            if del_rva:
+                off = rva2off(del_rva)
+                for _ in range(256):
+                    if off is None:
+                        break
+                    desc = read(off, 32)
+                    if desc == b"\x00" * 32:
+                        break
+                    attrs = int.from_bytes(desc[0:4], "little")
+                    name_field = int.from_bytes(desc[4:8], "little")
+                    name_rva = name_field - image_base if attrs & 1 else name_field
+                    if name_rva:
+                        n_off = rva2off(name_rva)
+                        if n_off is not None:
+                            names.append(cstr(n_off))
+                    off += 32
+            return sorted({n for n in names if n.lower().endswith((".dll", ".sys"))})
+    except Exception:
+        return []
+
+
+_system_dirs: list[Path] | None = None
+
+
+def _windows_dirs() -> list[Path]:
+    global _system_dirs
+    if _system_dirs is None:
+        dirs = []
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(260)
+            k32 = ctypes.windll.kernel32
+            if k32.GetSystemDirectoryW(buf, 260):
+                dirs.append(Path(buf.value))
+            if k32.GetWindowsDirectoryW(buf, 260):
+                dirs.append(Path(buf.value))
+        except Exception:
+            pass
+        _system_dirs = dirs
+    return _system_dirs
+
+
+def _missing_runtime_files(exe: Path) -> list[str]:
+    """Imports of ``exe`` that the Windows loader could not resolve.
+
+    Mirrors the loader's search order as set up by ``_runtime_env``: the exe
+    directory, the bundled ``python`` directory (PATH additions at start), the
+    system directories and PATH. ``api-ms-win-*`` entries are API Set names the
+    loader resolves virtually — they never exist as files and are ignored.
+    """
+    if not IS_WINDOWS:
+        return []
+    needed = _pe_import_dlls(exe)
+    if not needed:
+        return []
+    here = exe.parent
+    search = [here, here / "python", here / "python" / "Scripts", *_windows_dirs()]
+    search += [Path(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    out = []
+    for n in needed:
+        if n.lower().startswith(("api-ms-", "ext-ms-")):
+            continue  # API Set: resolved by the loader, not a physical file
+        if not any((d / n).is_file() for d in search):
+            out.append(n)
+    return out
+
+
 def installed() -> list[dict]:
     out = []
     if not RUNTIMES_DIR.exists():
@@ -228,25 +384,36 @@ def installed() -> list[dict]:
             except Exception:
                 pass
         exe = d / meta.get("exe", "") if meta.get("exe") else _find_exe(d)
+        missing = _missing_runtime_files(exe) if exe and exe.exists() else []
         out.append({
             "id": d.name,
             "label": meta.get("label", d.name),
             "channel": meta.get("channel", "?"),
             "version": meta.get("version", ""),
             "installed_at": meta.get("installed_at", 0),
-            "exe_ok": bool(exe and exe.exists()),
+            "exe_ok": bool(exe and exe.exists() and not missing),
+            "missing": missing,
+            "size": _dir_size(d),
         })
     out.sort(key=lambda e: e.get("installed_at", 0), reverse=True)
     return out
 
 
 def _probe_flags(exe: Path) -> set[str] | None:
-    """Return CLI flags supported by this ovms build (from `--help`), or None on failure."""
+    """Return CLI flags supported by this ovms build (from `--help`), or None on failure.
+
+    A crashed probe (e.g. a broken runtime dying with STATUS_DLL_NOT_FOUND)
+    must not be cached: an empty flag list would silently drop every option on
+    start ("this build does not support --rest_port..." for all of them).
+    """
     try:
         r = subprocess.run([str(exe), "--help"], capture_output=True, text=True,
                            timeout=60, cwd=str(exe.parent), errors="replace",
                            creationflags=subprocess_flags())
-        return set(re.findall(r"--[a-z0-9_]+", (r.stdout or "") + (r.stderr or "")))
+        if r.returncode != 0:
+            return None
+        flags = set(re.findall(r"--[a-z0-9_]+", (r.stdout or "") + (r.stderr or "")))
+        return flags or None
     except Exception:
         return None
 
@@ -258,7 +425,7 @@ def _runtime_flags(runtime_id: str, exe: Path) -> set[str] | None:
     if mj.exists():
         try:
             meta = json.loads(mj.read_text(encoding="utf-8"))
-            if isinstance(meta.get("flags"), list):
+            if isinstance(meta.get("flags"), list) and meta["flags"]:
                 return set(meta["flags"])
         except Exception:
             pass
@@ -317,9 +484,42 @@ def _verify_sha256(file: Path, sha_url: str, lang: str | None = None) -> None:
         raise RuntimeError(tr(lang, "err.sha_mismatch"))
 
 
+def prune_runtimes(keep: int, protect: set[str], lang: str | None = None) -> list[str]:
+    """Delete the oldest runtimes beyond the newest ``keep`` (weekly builds pile up).
+
+    Never touches protected ids (the selected runtime and the one just
+    installed); locked directories (OVMS still running from one) are skipped
+    and retried on the next install.
+    """
+    if keep <= 0:
+        return []
+    entries = installed()
+    over = len(entries) - keep
+    removed: list[str] = []
+    for e in sorted(entries, key=lambda x: x.get("installed_at", 0)):  # oldest first
+        if over <= 0:
+            break
+        if e["id"] in protect:
+            continue
+        try:
+            _rmtree(RUNTIMES_DIR / e["id"], lang=lang)
+            removed.append(e["id"])
+            over -= 1
+        except Exception:
+            pass  # in use right now; dropped on a later install instead
+    return removed
+
+
 def install_worker(tid: str, channel: str, label: str, url: str, sha_url: str | None) -> None:
     lang = tasks.lang_of(tid)
     try:
+        # already installed and healthy: refuse. Re-downloading the same build
+        # over an existing runtime is how installs used to end up half-deleted
+        # (ovms.exe present, DLLs missing -> STATUS_DLL_NOT_FOUND on start).
+        for e in installed():
+            if e["channel"] == channel and e["version"] == label and e["exe_ok"]:
+                tasks.fail(tid, tr(lang, "err.runtime_already_installed", label=label))
+                return
         tmp_dir = RUNTIMES_DIR / "downloading"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         tasks.set_message(tid, "task.downloading")
@@ -377,6 +577,15 @@ def install_worker(tid: str, channel: str, label: str, url: str, sha_url: str | 
         (dest / "runtime.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         dest_zip.unlink(missing_ok=True)
         tasks.finish(tid, "task.install_done", label=label)
+        # housekeeping: drop old runtimes beyond the configured keep count
+        try:
+            cfg = load_config()
+            keep = int(cfg.get("keep_runtimes") or 0)
+            if keep > 0:
+                prune_runtimes(keep, protect={dest.name, str(cfg.get("selected_runtime") or "")},
+                               lang=lang)
+        except Exception:
+            pass
     except Exception as e:
         tasks.fail(tid, e)
 
@@ -653,6 +862,11 @@ class OVMServer:
                                               port=candidate, models=", ".join(models)))
                     raise RuntimeError(tr(lang, "err.port_busy", port=candidate))
             exe = runtime_exe(runtime_id, lang=lang)
+            missing = _missing_runtime_files(exe)
+            if missing:
+                # fail with a clear message instead of a spawned ovms.exe dying
+                # with STATUS_DLL_NOT_FOUND (plus system error dialogs)
+                raise RuntimeError(tr(lang, "err.runtime_broken", files=", ".join(missing)))
             model_dir = MODELS_DIR / model
             if not model_dir.is_dir():
                 raise RuntimeError(tr(lang, "err.model_not_found_id", name=model))

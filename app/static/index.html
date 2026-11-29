@@ -229,20 +229,34 @@
     <section id="view-settings" class="view">
       <div class="card">
         <h2><span data-i18n="settings.runtime_title">OpenVINO Model Server ランタイム</span> <span id="runtimeStatus" class="badge off" data-i18n="status.checking">確認中...</span></h2>
-        <p class="muted" data-i18n-html="settings.runtime_note">対象は常に <b>python_on（Python同梱版）</b> パッケージのみです。</p>
+        <p class="muted" data-i18n-html="settings.runtime_note">対象は常に <b>python_on（Python同梱版）</b> パッケージのみです。バージョン一覧は自動で取得します（最新10件）。</p>
         <div class="row">
-          <label><input type="radio" name="channel" value="stable" checked> <span data-i18n="settings.channel_stable">Stable（安定版）</span></label>
-          <label><input type="radio" name="channel" value="weekly"> <span data-i18n="settings.channel_weekly">Weekly（週次版）</span></label>
-          <button id="btnVersions" class="btn" data-i18n="settings.fetch_versions">バージョン一覧を取得</button>
+          <button id="btnInstallRecommended" class="btn primary" data-i18n="settings.install_recommended">推奨ランタイムをインストール（最新Stable）</button>
+          <span class="muted small" data-i18n="settings.recommended_note">初めての方はこちら。最新の安定版を自動で選びます。</span>
         </div>
-        <div class="row">
-          <select id="selVersion" class="fill">
-            <option value="" data-i18n="settings.version_placeholder">（先にバージョン一覧を取得してください）</option>
-          </select>
-          <button id="btnInstall" class="btn primary" data-i18n="settings.install">インストール</button>
+        <div id="installedList" class="list muted" data-i18n="settings.installed_none">なし（上のボタンでインストールできます）</div>
+        <div class="row runtime-meta">
+          <span id="runtimeTotal" class="muted small"></span>
+          <label class="lbl" for="cfgKeepRuntimes" data-i18n="settings.keep_runtimes">保持するランタイム数</label>
+          <input id="cfgKeepRuntimes" type="number" min="0" max="50" style="width:72px">
+          <span class="muted small" data-i18n="settings.keep_runtimes_note">超えた分はインストール後に自動削除されます（0 = 無効）</span>
+          <button id="btnRefreshRuntimes" class="btn small runtime-refresh" data-i18n="settings.refresh_installed">再読み込み</button>
         </div>
-        <p id="installHint" class="muted"></p>
-        <div id="installedList" class="list muted" data-i18n="settings.installed_none">なし（上で取得してインストールしてください）</div>
+        <details id="advRuntime" class="advbox">
+          <summary data-i18n="settings.advanced_versions">上級者向け：バージョンを手動で選ぶ</summary>
+          <div class="row">
+            <label><input type="radio" name="channel" value="stable" checked> <span data-i18n="settings.channel_stable">Stable（安定版）</span></label>
+            <label><input type="radio" name="channel" value="weekly"> <span data-i18n="settings.channel_weekly">Weekly（週次版）</span></label>
+            <button id="btnVersions" class="btn" data-i18n="settings.fetch_versions">バージョン一覧を取得</button>
+          </div>
+          <div class="row">
+            <select id="selVersion" class="fill">
+              <option value="" data-i18n="settings.version_placeholder">（バージョン一覧を読み込み中...）</option>
+            </select>
+            <button id="btnInstall" class="btn primary" data-i18n="settings.install">インストール</button>
+          </div>
+          <p id="installHint" class="muted small"></p>
+        </details>
       </div>
 
       <div class="card">

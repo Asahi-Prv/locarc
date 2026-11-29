@@ -296,6 +296,14 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .fill { flex: 1; min-width: 0; }
 .muted { color: var(--muted); }
 .card > p.muted { font-size: 12.5px; margin: 6px 0 10px; }
+#installedList { margin-top: 12px; }
+.runtime-meta { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.runtime-meta .lbl { min-width: 0; }
+.runtime-meta .runtime-refresh { margin-left: auto; }
+.advbox { margin-top: 12px; }
+.advbox > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; user-select: none; }
+.advbox > summary:hover { color: var(--text); }
+.advbox[open] > summary { margin-bottom: 8px; }
 code { background: var(--panel2); padding: 2px 6px; border-radius: var(--radius-sm); word-break: break-all; font-family: var(--font-mono); }
 .sep { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 

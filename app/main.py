@@ -81,6 +81,11 @@ def api_post_config(body: dict, request: Request):
     for key in ("ui_port", "rest_port", "grpc_port"):
         if key in body:
             body[key] = _validated_port(body[key], key, lang)
+    if "keep_runtimes" in body:
+        try:
+            body["keep_runtimes"] = max(0, min(50, int(body["keep_runtimes"])))
+        except (TypeError, ValueError):
+            body["keep_runtimes"] = 3
     # secrets: keep existing value when the field is omitted entirely
     cfg = load_config()
     for k in SECRET_KEYS:
@@ -178,6 +183,9 @@ def api_ovms_install(body: dict, request: Request):
     sha = body.get("sha256_url") or None
     if not ovms.is_allowed_url(url):
         raise HTTPException(400, tr(lang, "err.url_not_allowed"))
+    if any(e["channel"] == channel and e["version"] == label and e["exe_ok"]
+           for e in ovms.installed()):
+        raise HTTPException(409, tr(lang, "err.runtime_already_installed", label=label))
     tid = taskmod.create("ovms", tr(lang, "task.ovms_install", label=label), lang)
     threading.Thread(target=ovms.install_worker, args=(tid, channel, label, url, sha), daemon=True).start()
     return {"task_id": tid}
@@ -194,6 +202,9 @@ def api_ovms_install_latest(body: dict, request: Request):
     if not vers:
         raise HTTPException(404, tr(lang, "err.no_versions"))
     v = vers[0]
+    if any(e["channel"] == channel and e["version"] == v["label"] and e["exe_ok"]
+           for e in ovms.installed()):
+        raise HTTPException(409, tr(lang, "err.runtime_already_installed", label=v["label"]))
     tid = taskmod.create("ovms", tr(lang, "task.ovms_install", label=v["label"]), lang)
     threading.Thread(target=ovms.install_worker,
                      args=(tid, channel, v["label"], v["url"], v.get("sha256_url")),

@@ -10,6 +10,7 @@ const DEFAULT_PARAMS = { temperature: 0.7, top_p: 0.95, top_k: 40, max_tokens: 4
 const state = {
   cfg: {},
   versions: [],
+  versionsChannel: null,   // channel the version list was fetched for (null = never)
   installed: [],
   models: [],
   status: {},
@@ -182,7 +183,9 @@ function showView(v) {
   if (v === "stats") loadStats();
   if (v === "settings") {
     loadInstalled(); loadLogs();
-    if (state.versionsChannel !== channel()) fetchVersions();
+    // auto-fetch the version list on first visit / channel switch (cheap to skip
+    // when the list for the current channel is already loaded)
+    if (!state.versions.length || state.versionsChannel !== channel()) fetchVersions();
   }
 }
 
@@ -203,6 +206,7 @@ async function loadConfig() {
   $("#cfgRest").value = state.cfg.rest_port || 8000;
   $("#cfgGrpc").value = state.cfg.grpc_port || 9000;
   $("#cfgExtra").value = state.cfg.extra_args || "";
+  $("#cfgKeepRuntimes").value = state.cfg.keep_runtimes ?? 3;
   $("#cfgVersion").textContent = state.cfg.app_version || "-";
   $("#updCurrent").textContent = state.cfg.app_version || "-";
   $("#chkUpdateCheck").checked = state.cfg.update_check_enabled !== false;
@@ -235,6 +239,8 @@ $("#btnCfgSave").addEventListener("click", async () => {
     extra_args: $("#cfgExtra").value,
     graph_cache: $("#cfgGraphCache").checked,
   };
+  const keepRt = parseInt($("#cfgKeepRuntimes").value, 10);
+  body.keep_runtimes = Number.isFinite(keepRt) ? Math.max(0, Math.min(50, keepRt)) : 3;
   // secrets: send only when changed (or explicitly cleared)
   const tok = $("#cfgToken"), key = $("#cfgOvmsKey");
   if (tok.value.trim() || tok.dataset.forceClear) body.hf_token = tok.value.trim();
@@ -344,10 +350,7 @@ async function fetchVersions() {
       sel.innerHTML = `<option value="">${esc(t("settings.version_not_found"))}</option>`;
       return;
     }
-    sel.innerHTML = state.versions.map((v, i) => {
-      const date = (v.published_at || "").slice(0, 10);
-      return `<option value="${i}">${esc(v.label)} — ${fmtBytes(v.size)}${date ? " — " + date : ""}</option>`;
-    }).join("");
+    renderVersionOptions();
     $("#installHint").textContent = t("settings.versions_shown",
       { shown: state.versions.length, total: all.length });
   } catch (e) {
@@ -356,17 +359,46 @@ async function fetchVersions() {
   }
 }
 
+// versions already on disk and intact (installing them again is refused)
+function installedHealthy() {
+  return new Set(state.installed.filter(r => r.exe_ok && r.channel === state.versionsChannel)
+    .map(r => r.version));
+}
+
+function renderVersionOptions() {
+  if (!state.versions.length) return;
+  const inst = installedHealthy();
+  $("#selVersion").innerHTML = state.versions.map((v, i) => {
+    const date = (v.published_at || "").slice(0, 10);
+    const have = inst.has(v.label);
+    return `<option value="${i}"${have ? " disabled" : ""}>${esc(v.label)} — ${fmtBytes(v.size)}${date ? " — " + date : ""}${have ? " — " + t("settings.installed_tag") : ""}</option>`;
+  }).join("");
+}
+
 $("#btnVersions").addEventListener("click", fetchVersions);
 $$('input[name="channel"]').forEach(r => r.addEventListener("change", fetchVersions));
 
 $("#btnInstall").addEventListener("click", async () => {
   const v = state.versions[Number($("#selVersion").value)];
   if (!v) { toast(t("settings.choose_version"), true); return; }
+  if (installedHealthy().has(v.label)) { toast(t("settings.already_installed"), true); return; }
   try {
     await api("/api/ovms/install", { method: "POST", body: v });
     toast(t("settings.install_started", { label: v.label }));
     loadTasks();
   } catch (e) { toast(e.message, true); }
+});
+
+// recommended path for beginners: always the latest stable build
+$("#btnInstallRecommended").addEventListener("click", async () => {
+  const b = $("#btnInstallRecommended");
+  b.disabled = true;
+  try {
+    const r = await api("/api/ovms/install_latest", { method: "POST", body: { channel: "stable" } });
+    toast(t("settings.install_started_tasks", { label: r.label }));
+    loadTasks();
+  } catch (e) { toast(e.message, true); }
+  b.disabled = false;
 });
 
 async function loadInstalled() {
@@ -393,10 +425,15 @@ async function loadInstalled() {
   const el = $("#installedList");
   if (!state.installed.length) {
     el.innerHTML = `<span class="muted">${esc(t("settings.installed_none"))}</span>`;
+    $("#runtimeTotal").textContent = "";
     return;
   }
+  $("#runtimeTotal").textContent = t("settings.total_size",
+    { size: fmtBytes(state.installed.reduce((a, r) => a + (r.size || 0), 0)) });
   const sel = state.cfg.selected_runtime;
-  el.innerHTML = state.installed.map(r => `
+  el.innerHTML = state.installed.map(r => {
+    const broken = (r.missing || []).length > 0;
+    return `
     <div class="item">
       <div class="top">
         <label>
@@ -404,14 +441,17 @@ async function loadInstalled() {
           <span class="name">${esc(r.label)}</span>
         </label>
         <span class="tag">${esc(r.channel)}</span>
+        ${r.size ? `<span class="tag">${esc(fmtBytes(r.size))}</span>` : ""}
         ${r.id === sel ? `<span class="tag selected">${esc(t("status.selected"))}</span>` : ""}
-        ${r.exe_ok ? "" : `<span class="tag unknown">${esc(t("status.no_exe"))}</span>`}
+        ${broken ? `<span class="tag unknown" title="${esc(r.missing.join(", "))}">${esc(t("settings.broken_short"))}</span>`
+                 : (r.exe_ok ? "" : `<span class="tag unknown">${esc(t("status.no_exe"))}</span>`)}
         <span class="actions">
           <button class="btn small danger" data-del-runtime="${esc(r.id)}">${esc(t("common.delete"))}</button>
         </span>
       </div>
-      <div class="sub">${esc(r.id)}</div>
-    </div>`).join("");
+      <div class="sub">${esc(r.id)}${broken ? ` — ${esc(t("settings.runtime_broken", { files: r.missing.join(", ") }))}` : ""}</div>
+    </div>`;
+  }).join("");
   $$('input[name="runtime"]', el).forEach(radio => radio.addEventListener("change", async () => {
     try {
       state.cfg = await api("/api/ovms/select", { method: "POST", body: { id: radio.value } });
@@ -424,7 +464,14 @@ async function loadInstalled() {
     try { await api(`/api/ovms/runtime/${encodeURIComponent(b.dataset.delRuntime)}`, { method: "DELETE" }); loadInstalled(); }
     catch (e) { toast(e.message, true); }
   }));
+  renderVersionOptions();  // refresh the "installed" markers in the version dropdown
 }
+
+// pick up runtimes installed or replaced outside the app without a restart
+$("#btnRefreshRuntimes").addEventListener("click", () => loadInstalled());
+window.addEventListener("focus", () => {
+  if ($("#view-settings")?.classList.contains("active")) loadInstalled();
+});
 
 // ------------------------------------------------------------ models
 
