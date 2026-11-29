@@ -251,6 +251,10 @@ def api_models_search(request: Request, q: str = "", limit: int = 20,
             exact = modelsvc.repo_ir_info(query, token)
             if exact and not any(item["repo_id"] == exact["repo_id"] for item in results):
                 results.insert(0, exact)
+    except httpx.TransportError as e:
+        # network-level failure (timeout/reset/DNS): a distinct, actionable
+        # message instead of a bare "search failed"
+        raise HTTPException(502, tr(lang, "err.search_unreachable", error=e)) from e
     except Exception as e:
         raise HTTPException(502, tr(lang, "err.search_failed", error=e)) from e
     return {"query": query, "results": results, "next": next_cursor}

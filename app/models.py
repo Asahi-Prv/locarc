@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -100,6 +101,36 @@ def next_cursor_from_link(link_header: str | None) -> str | None:
     return values[0] if values else None
 
 
+_HF_CLIENT: httpx.Client | None = None
+_HF_CLIENT_LOCK = threading.Lock()
+
+
+def _hf_client() -> httpx.Client:
+    """Shared Hub API client (IPv4 transport, keep-alive, reused process-wide).
+
+    huggingface.co resolves to several IPv6 and IPv4 addresses, and httpcore
+    tries them one by one with the connect timeout. On networks where IPv6 is
+    broken (home routers, public Wi-Fi — every attempt waits out the full
+    timeout before the next address), a fresh client per call turned one search
+    into minutes of silent stalling. Two measures:
+    - one shared pool: DNS/connect is paid once, then keep-alive connections
+      are reused (a follow-up search drops from minutes to milliseconds);
+    - IPv4 via a local bind: IPv6 socket creation fails instantly on the bind
+      instead of after the connect timeout, so the cold start drops from ~1 min
+      to well under a second. huggingface.co is dual-stack, so IPv4 always
+      exists; IPv6-only networks without DNS64 cannot reach IPv4 at all and now
+      get a fast, clear error instead of a hang.
+    """
+    global _HF_CLIENT
+    with _HF_CLIENT_LOCK:
+        if _HF_CLIENT is None or _HF_CLIENT.is_closed:
+            _HF_CLIENT = httpx.Client(
+                headers=_UA, follow_redirects=True,
+                timeout=httpx.Timeout(30.0, connect=8.0),
+                transport=httpx.HTTPTransport(local_address="0.0.0.0"))
+        return _HF_CLIENT
+
+
 def _search_entry(model: dict, files: list[str]) -> dict:
     repo_id = model.get("id") or model.get("modelId") or ""
     quant = quant_info(repo_id, model.get("tags"))
@@ -119,13 +150,12 @@ def _search_entry(model: dict, files: list[str]) -> dict:
 
 def _hf_page(params: dict, token: str | None) -> tuple[list[dict], str | None]:
     """One ``/api/models`` page -> ``(models, next_cursor)``."""
-    headers = dict(_UA)
+    headers = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    with httpx.Client(timeout=30, headers=headers) as c:
-        r = c.get(HF_API, params=params)
-        r.raise_for_status()
-        return r.json(), next_cursor_from_link(r.headers.get("link"))
+    r = _hf_client().get(HF_API, params=params, headers=headers)
+    r.raise_for_status()
+    return r.json(), next_cursor_from_link(r.headers.get("link"))
 
 
 def _ir_entries(models: list[dict]) -> list[dict]:
@@ -195,18 +225,23 @@ def search_hf_ir(query: str, limit: int = 30, sort: str = "downloads",
     base = {"search": query, "sort": sort_key, "direction": -1,
             "limit": page_limit, "full": "true"}
 
-    tagged_params = {**base, "filter": "openvino"}
     if cursor:
-        tagged_params["cursor"] = cursor
-    models, next_cursor = _hf_page(tagged_params, token)
-    entries = _ir_entries(models)
-
-    if not cursor:
-        try:  # official conversions that are not tagged "openvino"
-            official, _ = _hf_page({**base, "author": "OpenVINO"}, token)
-            entries += _ir_entries(official)
-        except Exception:
-            pass
+        models, next_cursor = _hf_page({**base, "filter": "openvino", "cursor": cursor}, token)
+        entries = _ir_entries(models)
+    else:
+        # first page: the tagged search and the official-org sweep run in
+        # parallel (each is a separate request; on slow/broken-IPv6 networks
+        # running them back to back doubles the wait for nothing)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_tagged = pool.submit(_hf_page, {**base, "filter": "openvino"}, token)
+            f_official = pool.submit(_hf_page, {**base, "author": "OpenVINO"}, token)
+            models, next_cursor = f_tagged.result()
+            entries = _ir_entries(models)
+            try:  # official conversions that are not tagged "openvino"
+                official, _ = f_official.result()
+                entries += _ir_entries(official)
+            except Exception:
+                pass
 
     seen: set[str] = set()
     merged: list[dict] = []
@@ -231,15 +266,14 @@ def search_hf_ir(query: str, limit: int = 30, sort: str = "downloads",
 
 def repo_ir_info(repo_id: str, token: str | None = None) -> dict | None:
     """Look up one repo directly (for 'org/name' queries); None when not OpenVINO IR."""
-    headers = dict(_UA)
+    headers = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        with httpx.Client(timeout=30, headers=headers) as c:
-            r = c.get(f"{HF_API}/{repo_id}", params={"full": "true"})
-            if r.status_code != 200:
-                return None
-            model = r.json()
+        r = _hf_client().get(f"{HF_API}/{repo_id}", params={"full": "true"}, headers=headers)
+        if r.status_code != 200:
+            return None
+        model = r.json()
     except Exception:
         return None
     files = [str(s.get("rfilename") or "") for s in (model.get("siblings") or [])]
