@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 
+## [26.11.4] - 2026-11-30
+
+### Fixed
+
+- Linux: the OVMS download list is now built from the host (`/etc/os-release` + glibc)
+  instead of a fixed Ubuntu 24.04 filter. Ubuntu 22.04/24.04/26.04, RHEL 9+/Rocky/Alma,
+  Fedora 39+ and newer Debian/glibc hosts get the best compatible published build
+  (`ubuntu22`/`ubuntu24`/`ubuntu26`/`redhat`), and the list shows one legacy asset per
+  release instead of every platform duplicate. Distros with no usable package report
+  "Ubuntu 22.04 / glibc 2.35 is required" instead of an empty list.
+- Linux: device detection probed `ovms/bin`, where the OpenVINO libraries are absent, so
+  CPU/GPU/NPU were unknown. `libopenvino_c.so` is now loaded from the package's `ovms/lib`
+  (Windows keeps probing next to `ovms.exe`).
+- Linux: runtime health is checked with `ldd` (`=> not found`), so a runtime missing a
+  shared library is reported with the exact names instead of looking healthy.
+- Linux: leftover OVMS processes from a crashed manager are reaped by scanning `/proc`
+  (SIGTERM, then SIGKILL) instead of a Windows-only job object; zombies and OVMS owned by a
+  live manager are left alone.
+- Linux: the native window is skipped in headless sessions (falls back to the browser
+  immediately, no 20 s WebKit probe) and WebKitGTK 4.0 is accepted next to 4.1.
+
+### Changed
+
+- Linux builds are produced on Ubuntu 22.04 so one `.deb`/tarball runs on 22.04 through
+  26.04; the package declares `libc6 (>= 2.35)` and CI covers both 22.04 and 24.04.
+
 ## [26.11.3] - 2026-11-29
 
 ### Fixed
