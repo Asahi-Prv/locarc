@@ -70,7 +70,7 @@ wait_task() { # <task_id> <timeout_s> <label>
 PY="$DATA/.venv/bin/python"
 if [ ! -x "$PY" ]; then
   python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' || {
-    echo "Python >= 3.12 required (Ubuntu 24.04 default is fine)" >&2; exit 1; }
+    echo "Python >= 3.12 required (Ubuntu 24.04+ default is fine; use deadsnakes on 22.04)" >&2; exit 1; }
   python3 -m venv "$DATA/.venv"
   "$DATA/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
 fi

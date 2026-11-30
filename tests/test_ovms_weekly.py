@@ -6,7 +6,7 @@ longer contain the version or the ``_python_on`` suffix. The listing code must a
 both layouts, or new weeklies silently stop appearing in the app.
 """
 
-from app import ovms
+from app import ovms, ovms_assets
 
 
 def _file(name: str, size: int = 1, modified: str = "2026-10-26 22:19") -> dict:
@@ -62,6 +62,11 @@ def _patch_httpx(monkeypatch, payload, urls: list[str]) -> None:
     monkeypatch.setattr(ovms.httpx, "Client", Client)
 
 
+def _patch_platform(monkeypatch, *os_parts: str) -> None:
+    monkeypatch.setattr(ovms, "_platform_chain",
+                        lambda: [(part, "tar.gz") for part in os_parts])
+
+
 def test_weekly_listing_supports_old_and_unified_names(monkeypatch):
     monkeypatch.setattr(ovms, "IS_WINDOWS", True)
     tree = _filetree(
@@ -73,7 +78,7 @@ def test_weekly_listing_supports_old_and_unified_names(monkeypatch):
              "ovms_ubuntu24.tar.gz", "ovms_ubuntu24.tar.gz.sha256",
              "ovms_ubuntu26.tar.gz"),
     )
-    monkeypatch.setattr(ovms, "_filetree", lambda: tree)
+    monkeypatch.setattr(ovms_assets, "filetree", lambda: tree)
     entries = {e["label"]: e for e in ovms.list_versions("weekly")}
 
     old = entries["2026.5.0.6ec5e369"]
@@ -92,10 +97,11 @@ def test_weekly_listing_supports_old_and_unified_names(monkeypatch):
 
 def test_weekly_latest_unified_uses_version_txt(monkeypatch):
     monkeypatch.setattr(ovms, "IS_WINDOWS", False)
+    _patch_platform(monkeypatch, "ubuntu24")
     tree = _filetree(_dir("latest", "version.txt", "ovms_ubuntu24.tar.gz",
                           "ovms_ubuntu24.tar.gz.sha256", "ovms_windows.zip"))
-    monkeypatch.setattr(ovms, "_filetree", lambda: tree)
-    monkeypatch.setattr(ovms, "_latest_version", lambda: "2026.5.0")
+    monkeypatch.setattr(ovms_assets, "filetree", lambda: tree)
+    monkeypatch.setattr(ovms_assets, "latest_version", lambda: "2026.5.0")
     entries = ovms.list_versions("weekly")
     assert len(entries) == 1
     e = entries[0]
@@ -110,9 +116,9 @@ def test_latest_version_reads_version_txt(monkeypatch):
     text = ("OpenVINO Model Server 2026.5.0.3b33556ed\r\n"
             "OpenVINO backend 2026.5.0-23594-7e507a4ca9a\r\n")
     _patch_httpx(monkeypatch, text, urls)
-    monkeypatch.setitem(ovms._latest_version_cache, "t", 0.0)
-    monkeypatch.setitem(ovms._latest_version_cache, "value", None)
-    assert ovms._latest_version() == "2026.5.0"
+    monkeypatch.setitem(ovms_assets._latest_version_cache, "t", 0.0)
+    monkeypatch.setitem(ovms_assets._latest_version_cache, "value", None)
+    assert ovms_assets.latest_version() == "2026.5.0"
     assert urls and urls[-1].endswith("/weekly/latest/version.txt")
 
 

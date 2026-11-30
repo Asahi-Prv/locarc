@@ -28,7 +28,7 @@ def _die_with_parent() -> None:
         pass
 
 
-def main(url: str) -> int:
+def main(url: str, abi: str = "4.1") -> int:
     _die_with_parent()
     if os.getppid() == 1:  # the app already exited before prctl took effect
         return 0
@@ -36,7 +36,7 @@ def main(url: str) -> int:
         import gi
 
         gi.require_version("Gtk", "3.0")
-        gi.require_version("WebKit2", "4.1")
+        gi.require_version("WebKit2", abi)
         from gi.repository import GLib, GObject, Gtk, WebKit2
     except (ImportError, ValueError) as e:
         print(f"WebKitGTK backend unavailable: {e}", file=sys.stderr)
@@ -100,4 +100,5 @@ def main(url: str) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8810"))
+    raise SystemExit(main(sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8810",
+                         sys.argv[2] if len(sys.argv) > 2 else "4.1"))

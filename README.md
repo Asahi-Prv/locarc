@@ -69,7 +69,7 @@ builds. Each bundles its own Python runtime and stores data (runtimes, models, c
 Both builds use the same executable; the installer just adds shortcuts and an uninstaller. Windows
 may show a SmartScreen warning because the binaries are unsigned (*More info → Run anyway*).
 
-### Linux (Ubuntu 24.04)
+### Linux (Ubuntu 22.04 / 24.04 / 26.04, RHEL 9+)
 
 | Build | Download | How it runs |
 | --- | --- | --- |
@@ -81,8 +81,10 @@ command in `~/.local/bin`, and registers a `.desktop` entry. `./uninstall.sh` re
 keeps your `data`; add `--purge` to delete the data too. The `.deb` and the portable install share
 the same data folder, so switching between them keeps your runtimes, models and chats.
 
-The Linux build targets the same Ubuntu 24.04 platform as the OVMS `python_on` packages. For a
-native window install WebKitGTK with:
+The Linux build is compiled against Ubuntu 22.04 (glibc 2.35), so the same `.deb`/tarball runs
+on 22.04, 24.04 and 26.04. The OVMS runtime is selected for the host: `ubuntu22` on 22.04,
+`ubuntu24` on 24.04, and the `ubuntu26` build on 26.04 when the channel publishes one (RHEL 9
+hosts use the `redhat` build). For a native window install WebKitGTK with:
 
 ```bash
 sudo apt install python3-gi gir1.2-webkit2-4.1
@@ -93,7 +95,7 @@ opens in your default browser instead, and everything keeps working.
 
 ## Requirements
 
-- Windows 10/11 (x64) or Ubuntu 24.04 — matching OVMS `python_on` packages.
+- Windows 10/11 (x64) or Ubuntu 22.04+ / RHEL 9+ (x64).
 - Microsoft Edge WebView2 Runtime (bundled with Windows 11 and most Windows 10 systems).
 - On Linux, WebKitGTK (`python3-gi`, `gir1.2-webkit2-4.1`) for the native window (optional; falls back to the browser).
 - Python 3.12+ when running from source. The packaged executable bundles Python.

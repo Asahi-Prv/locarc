@@ -74,7 +74,9 @@ body:
       options:
         - Windows 11
         - Windows 10
-        - Ubuntu 24.04
+        - Ubuntu 22.04
+        - Ubuntu 24.04 / 26.04
+        - RHEL 9+ / Fedora 39+
         - Other Linux (describe below)
         - Other (describe below)
     validations:

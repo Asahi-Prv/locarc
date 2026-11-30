@@ -1,10 +1,8 @@
 """OpenVINO Model Server: version discovery, installation, process control.
 
-Only `python_on` (Python bundled) packages are handled, per project requirement.
-
-- Stable: GitHub releases of openvinotoolkit/model_server
-- Weekly: https://storage.openvinotoolkit.org/repositories/openvino_model_server/packages/weekly/
-  (directory listing comes from https://storage.openvinotoolkit.org/filetree.json)
+Release listing/asset picking lives in :mod:`app.ovms_assets`; Linux
+os-release/ldd//proc helpers live in :mod:`app.ovms_linux`. This module keeps
+the process-facing half: platform chain, install/extract, health, OVMS start.
 """
 from __future__ import annotations
 
@@ -21,184 +19,37 @@ import time
 import zipfile
 from collections import deque
 from pathlib import Path
-from urllib.parse import quote
 
 import httpx
 
+from . import ovms_assets as assets
+from . import ovms_linux as linux
 from . import tasks
 from .config import DATA_DIR, MODELS_DIR, RUNTIMES_DIR, load_config
 from .fsutil import extract_zip_safe as _extract_zip_safe
 from .fsutil import rmtree as _rmtree
 from .fsutil import tar_safe_filter
 from .i18n import normalize, tr
+from .ovms_assets import UA as _UA
+from .ovms_assets import is_allowed_url as is_allowed_url
 from .procutil import bind_to_job, subprocess_flags
-
-GITHUB_RELEASES = "https://api.github.com/repos/openvinotoolkit/model_server/releases"
-WEEKLY_BASE = "https://storage.openvinotoolkit.org/repositories/openvino_model_server/packages/weekly/"
-FILETREE_URL = "https://storage.openvinotoolkit.org/filetree.json"
 
 IS_WINDOWS = os.name == "nt"
 OV_CACHE_DIR = DATA_DIR / "ov_cache"   # compiled-model cache (--cache_dir), all devices
-ASSET_RE = re.compile(r"^ovms_(windows|ubuntu24|ubuntu22|redhat)_([0-9][\w.]*)_python_on\.(zip|tar\.gz)$")
-# Weekly builds switched to unified packages with 2026.5.0.eec7daac4 (October 2026): Python
-# is an optional dependency detected at runtime, so the python_on/python_off split is gone
-# and the assets carry no version: ovms_windows.zip / ovms_ubuntu24.tar.gz.
-UNIFIED_ASSET_RE = re.compile(r"^ovms_(windows|ubuntu24|ubuntu26|ubuntu22|redhat9?)\.(zip|tar\.gz)$")
-
-ALLOWED_URL_PREFIXES = (
-    "https://github.com/openvinotoolkit/model_server/releases/download/",
-    "https://storage.openvinotoolkit.org/repositories/openvino_model_server/packages/",
-)
-
-_UA = {"User-Agent": "locarc"}
-_FILETREE_TTL = 1800
-_filetree_cache: dict = {"t": 0.0, "data": None}
-_latest_version_cache: dict = {"t": 0.0, "value": None}
-
-
-def _platform_ok(os_part: str, ext: str) -> bool:
+def _platform_chain() -> list[tuple[str, str]]:
+    """(os_part, ext) assets this host may run, best first."""
     if IS_WINDOWS:
-        return os_part == "windows" and ext == "zip"
-    return os_part == "ubuntu24" and ext == "tar.gz"
-
-
-def is_allowed_url(url: str) -> bool:
-    return any(url.startswith(p) for p in ALLOWED_URL_PREFIXES)
-
-
-def _sha256_name(names: set[str], fname: str, ext: str) -> str | None:
-    """Name of the sha256 sidecar, in both layouts seen upstream.
-
-    ``ovms_windows_<...>_python_on.zip.sha256`` and the unified ``ovms_windows.sha256``.
-    """
-    stem = fname[: -(len(ext) + 1)]
-    for cand in (fname + ".sha256", stem + ".sha256"):
-        if cand in names:
-            return cand
-    return None
-
-
-def _asset_sha_url(download_url: str, sha_name: str | None) -> str | None:
-    if not sha_name:
-        return None
-    return download_url.rsplit("/", 1)[0] + "/" + quote(sha_name)
+        return [("windows", "zip")]
+    return [(os_part, "tar.gz") for os_part in linux.asset_chain()]
 
 
 def list_versions(channel: str, lang: str | None = None) -> list[dict]:
+    chain = _platform_chain()
+    if IS_WINDOWS is False and chain == []:
+        raise RuntimeError(tr(lang, "err.unsupported_linux"))
     if channel == "weekly":
-        return _weekly_versions(lang)
-    return _stable_versions()
-
-
-def _stable_versions() -> list[dict]:
-    with httpx.Client(timeout=30, headers={**_UA, "Accept": "application/vnd.github+json"}) as c:
-        r = c.get(GITHUB_RELEASES, params={"per_page": 15})
-        r.raise_for_status()
-        out = []
-        for rel in r.json():
-            if rel.get("draft"):
-                continue
-            assets = rel.get("assets", [])
-            names = {a["name"] for a in assets}
-            tag = (rel.get("tag_name") or "").lstrip("v")
-            for a in assets:
-                m = ASSET_RE.match(a["name"])
-                if m:
-                    os_part, version, ext = m.group(1), m.group(2), m.group(3)
-                else:  # unified asset names carry no version; take it from the release tag
-                    m = UNIFIED_ASSET_RE.match(a["name"])
-                    if not m:
-                        continue
-                    os_part, ext, version = m.group(1), m.group(2), tag
-                if not _platform_ok(os_part, ext):
-                    continue
-                sha = _sha256_name(names, a["name"], ext)
-                out.append({
-                    "channel": "stable",
-                    "label": f"{rel.get('tag_name')} ({version})",
-                    "version": version,
-                    "url": a["browser_download_url"],
-                    "size": a["size"],
-                    "sha256_url": _asset_sha_url(a["browser_download_url"], sha),
-                    "published_at": rel.get("published_at"),
-                })
-        return out
-
-
-def _filetree() -> dict:
-    now = time.time()
-    if _filetree_cache["data"] is None or now - _filetree_cache["t"] > _FILETREE_TTL:
-        with httpx.Client(timeout=60, headers=_UA) as c:
-            r = c.get(FILETREE_URL)
-            r.raise_for_status()
-            _filetree_cache["data"] = r.json()
-            _filetree_cache["t"] = now
-    return _filetree_cache["data"]
-
-
-def _latest_version() -> str | None:
-    """Base version of the ``latest`` weekly alias, from its version.txt (cached)."""
-    now = time.time()
-    if _latest_version_cache["value"] is None or now - _latest_version_cache["t"] > _FILETREE_TTL:
-        try:
-            with httpx.Client(timeout=15, headers=_UA) as c:
-                r = c.get(WEEKLY_BASE + "latest/version.txt")
-                r.raise_for_status()
-                m = re.search(r"\b(\d{4}\.\d+\.\d+)", r.text)
-                if m:
-                    _latest_version_cache["value"] = m.group(1)
-                    _latest_version_cache["t"] = now
-        except Exception:
-            pass
-    return _latest_version_cache["value"]
-
-
-def _dir_version(dir_name: str) -> str | None:
-    """Base version from a weekly directory name: ``2026.5.0.3b33556ed`` -> ``2026.5.0``."""
-    m = re.match(r"^(\d{4}\.\d+\.\d+)(?:[._][0-9a-f]+)?$", dir_name)
-    return m.group(1) if m else None
-
-
-def _weekly_versions(lang: str | None = None) -> list[dict]:
-    node = _filetree()
-    for part in ("repositories", "openvino_model_server", "packages", "weekly"):
-        node = next((ch for ch in node.get("children", []) if ch.get("name") == part), None)
-        if node is None:
-            raise RuntimeError(tr(lang, "err.weekly_structure"))
-    out = []
-    for d in node.get("children", []):
-        if d.get("type") != "directory":
-            continue
-        dir_name = d["name"]
-        names = {f["name"] for f in d.get("children", [])}
-        for f in d.get("children", []):
-            fname = f.get("name", "")
-            m = ASSET_RE.match(fname)
-            if m:
-                os_part, version, ext = m.group(1), m.group(2), m.group(3)
-            else:
-                m = UNIFIED_ASSET_RE.match(fname)
-                if not m:
-                    continue
-                os_part, ext = m.group(1), m.group(2)
-                # Unified assets carry no version: use version.txt for `latest`, else the dir name.
-                version = _latest_version() if dir_name == "latest" else _dir_version(dir_name)
-                version = version or ""
-            if not _platform_ok(os_part, ext):
-                continue
-            base = WEEKLY_BASE + quote(dir_name)
-            sha = _sha256_name(names, fname, ext)
-            out.append({
-                "channel": "weekly",
-                "label": f"{dir_name} -> {version}" if dir_name == "latest" and version else dir_name,
-                "version": version,
-                "url": base + "/" + quote(fname),
-                "size": f.get("size"),
-                "sha256_url": base + "/" + quote(sha) if sha else None,
-                "published_at": f.get("last modified"),
-            })
-    out.sort(key=lambda e: e.get("published_at") or "", reverse=True)
-    return out
+        return assets.weekly_versions(chain, lang)
+    return assets.stable_versions(chain)
 
 
 def _exe_name() -> str:
@@ -345,28 +196,29 @@ def _windows_dirs() -> list[Path]:
 
 
 def _missing_runtime_files(exe: Path) -> list[str]:
-    """Imports of ``exe`` that the Windows loader could not resolve.
+    """Imports of ``exe`` that the loader could resolve.
 
-    Mirrors the loader's search order as set up by ``_runtime_env``: the exe
-    directory, the bundled ``python`` directory (PATH additions at start), the
-    system directories and PATH. ``api-ms-win-*`` entries are API Set names the
-    loader resolves virtually — they never exist as files and are ignored.
+    Windows mirrors the loader's search order as set up by ``_runtime_env``: the
+    exe directory, the bundled ``python`` directory (PATH additions at start),
+    the system directories and PATH. ``api-ms-win-*`` entries are API Set names
+    the loader resolves virtually — they never exist as files and are ignored.
+    Linux asks ``ldd`` (RUNPATH-aware) instead.
     """
-    if not IS_WINDOWS:
-        return []
-    needed = _pe_import_dlls(exe)
-    if not needed:
-        return []
-    here = exe.parent
-    search = [here, here / "python", here / "python" / "Scripts", *_windows_dirs()]
-    search += [Path(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
-    out = []
-    for n in needed:
-        if n.lower().startswith(("api-ms-", "ext-ms-")):
-            continue  # API Set: resolved by the loader, not a physical file
-        if not any((d / n).is_file() for d in search):
-            out.append(n)
-    return out
+    if IS_WINDOWS:
+        needed = _pe_import_dlls(exe)
+        if not needed:
+            return []
+        here = exe.parent
+        search = [here, here / "python", here / "python" / "Scripts", *_windows_dirs()]
+        search += [Path(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+        out = []
+        for n in needed:
+            if n.lower().startswith(("api-ms-", "ext-ms-")):
+                continue  # API Set: resolved by the loader, not a physical file
+            if not any((d / n).is_file() for d in search):
+                out.append(n)
+        return out
+    return linux.missing_libs(exe)
 
 
 def installed() -> list[dict]:
@@ -591,58 +443,64 @@ def install_worker(tid: str, channel: str, label: str, url: str, sha_url: str | 
 
 
 def _pid_alive(pid: int) -> bool:
+    """True while ``pid`` is a live process (Windows handle or POSIX kill(0))."""
     if pid <= 0:
         return False
-    try:
-        import ctypes
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if handle:
-            kernel32.CloseHandle(handle)
-            return True
-    except Exception:
-        return True  # be conservative: assume alive when unsure
-    return False
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if handle:
+                kernel32.CloseHandle(handle)
+                return True
+        except Exception:
+            return True  # be conservative: assume alive when unsure
+        return False
+    return linux.pid_alive(pid)
 
 
 def cleanup_orphans() -> list[int]:
-    """Kill leftover ovms.exe processes from a manager that is no longer running.
+    """Kill leftover OVMS processes from a manager that is no longer running.
 
     A crashed/force-killed older build could leave OVMS behind, holding the REST
     and gRPC ports. Only processes running from our runtimes directory whose
     parent process is gone are touched; OVMS instances owned by a live manager
-    are left alone.
+    are left alone. Windows uses CIM/taskkill, Linux scans /proc.
     """
-    if not IS_WINDOWS:
-        return []
+    if IS_WINDOWS:
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process -Filter \"Name='ovms.exe'\" | "
+                 "Select-Object ProcessId,ParentProcessId,ExecutablePath | ConvertTo-Json -Compress"],
+                capture_output=True, text=True, timeout=30,
+                creationflags=subprocess_flags(), errors="replace",
+            )
+            entries = json.loads(result.stdout or "null")
+        except Exception:
+            return []
+        if isinstance(entries, dict):
+            entries = [entries]
+        root = str(RUNTIMES_DIR.resolve()).lower().rstrip("\\/")
+        killed: list[int] = []
+        for entry in entries or []:
+            pid = int(entry.get("ProcessId") or 0)
+            parent = int(entry.get("ParentProcessId") or 0)
+            path = str(entry.get("ExecutablePath") or "").lower()
+            if not pid or not path.startswith(root) or _pid_alive(parent):
+                continue
+            try:
+                subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
+                               capture_output=True, timeout=15, creationflags=subprocess_flags())
+                killed.append(pid)
+            except Exception:
+                pass
+        return killed
     try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-CimInstance Win32_Process -Filter \"Name='ovms.exe'\" | "
-             "Select-Object ProcessId,ParentProcessId,ExecutablePath | ConvertTo-Json -Compress"],
-            capture_output=True, text=True, timeout=30,
-            creationflags=subprocess_flags(), errors="replace",
-        )
-        entries = json.loads(result.stdout or "null")
+        return linux.cleanup_orphans(RUNTIMES_DIR)
     except Exception:
         return []
-    if isinstance(entries, dict):
-        entries = [entries]
-    root = str(RUNTIMES_DIR.resolve()).lower().rstrip("\\/")
-    killed: list[int] = []
-    for entry in entries or []:
-        pid = int(entry.get("ProcessId") or 0)
-        parent = int(entry.get("ParentProcessId") or 0)
-        path = str(entry.get("ExecutablePath") or "").lower()
-        if not pid or not path.startswith(root) or _pid_alive(parent):
-            continue
-        try:
-            subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
-                           capture_output=True, timeout=15, creationflags=subprocess_flags())
-            killed.append(pid)
-        except Exception:
-            pass
-    return killed
 
 
 def _port_busy(port: int, host: str = "127.0.0.1") -> bool:
@@ -680,6 +538,25 @@ def _ovms_models_on_port(port: int) -> list[str]:
     except Exception:
         pass
     return []
+
+
+def _openvino_lib_dir(exe: Path) -> Path:
+    """Directory holding the runtime's OpenVINO libraries.
+
+    Windows keeps openvino_c.dll next to ovms.exe. Linux packages use the
+    ``ovms/bin/ovms`` + ``ovms/lib/libopenvino_c.so`` layout (verified against
+    the official ubuntu24 tarball), so exe.parent is the wrong place there.
+    """
+    if IS_WINDOWS:
+        return exe.parent
+    package = exe.parent.parent
+    for candidate in (exe.parent, exe.parent / "lib", package / "lib", package):
+        try:
+            if any(candidate.glob("libopenvino_c.so*")):
+                return candidate
+        except OSError:
+            pass
+    return package / "lib" if (package / "lib").is_dir() else exe.parent
 
 
 def _load_openvino_library(lib_dir: Path):
@@ -791,8 +668,9 @@ def probe_devices(runtime_id: str, lang: str | None = None,
         cached = cached_devices(runtime_id)
         if cached is not None:
             return cached
-    # The bundled python has no OpenVINO bindings; ask openvino_c.dll directly.
-    devices = normalize_devices(_devices_from_library(exe.parent))
+    # The bundled python has no OpenVINO bindings; ask openvino_c / libopenvino_c
+    # directly. On Linux the libraries live in ovms/lib, one level above bin.
+    devices = normalize_devices(_devices_from_library(_openvino_lib_dir(exe)))
     if not devices:
         return None
     try:
@@ -1082,6 +960,9 @@ def _runtime_env(exe: Path) -> dict:
     ``python.exe``) is not picked up, so its entries are mirrored through
     ``PYTHONPATH``. Without this the embedded interpreter falls back to the
     classic ``Lib`` layout and fails to import ``encodings`` at startup.
+
+    Linux packages keep ``libopenvino_c.so`` in ``<package>/lib``; that path is
+    prepended to ``LD_LIBRARY_PATH`` too, for builds without a RUNPATH.
     """
     env = os.environ.copy()
     pkg_dir = exe.parent
@@ -1107,9 +988,17 @@ def _runtime_env(exe: Path) -> dict:
         elif (py_dir / "Lib").is_dir():
             env["PYTHONHOME"] = str(py_dir)
     env["PATH"] = os.pathsep.join(path_parts) + os.pathsep + env.get("PATH", "")
-    espeak = pkg_dir / "espeak-ng-data"
-    if espeak.is_dir():
-        env["ESPEAK_DATA_PATH"] = str(espeak)
+    if IS_WINDOWS:
+        espeak = pkg_dir / "espeak-ng-data"
+        if espeak.is_dir():
+            env["ESPEAK_DATA_PATH"] = str(espeak)
+    else:
+        # Official tarballs run with RUNPATH $ORIGIN/../lib; mirror it for any
+        # build that lost the RUNPATH, so ovms/bin/ovms still finds ovms/lib.
+        package_lib = exe.parent.parent / "lib"
+        if package_lib.is_dir():
+            existing = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = str(package_lib) + (os.pathsep + existing if existing else "")
     return env
 
 

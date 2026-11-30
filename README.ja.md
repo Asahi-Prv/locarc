@@ -64,7 +64,7 @@
 どちらも同じexeを使い、インストーラーはショートカットとアンインストーラーを追加するだけです。
 署名がないためWindowsのSmartScreen警告が出る場合があります（*詳細情報 → 実行*）。
 
-### Linux（Ubuntu 24.04）
+### Linux（Ubuntu 22.04 / 24.04 / 26.04、RHEL 9+）
 
 | ビルド | ダウンロード | 動作 |
 | --- | --- | --- |
@@ -77,8 +77,10 @@
 `.deb` 版とポータブル版は同じデータフォルダを使うため、乗り換えてもランタイム・モデル・
 チャットはそのまま引き継がれます。
 
-Linux版はOVMS `python_on` パッケージと同じ Ubuntu 24.04 を対象にしています。ネイティブ
-ウィンドウには WebKitGTK を使います:
+Linux版は Ubuntu 22.04（glibc 2.35）をベースにビルドするため、同じ `.deb` / tarball が
+22.04・24.04・26.04 で動作します。OVMS ランタイムはホストに合わせて選択します
+（22.04 は `ubuntu22`、24.04 は `ubuntu24`、26.04 は公開されていれば `ubuntu26`、
+RHEL 9 は `redhat`）。ネイティブウィンドウには WebKitGTK を使います:
 
 ```bash
 sudo apt install python3-gi gir1.2-webkit2-4.1
@@ -89,7 +91,7 @@ sudo apt install python3-gi gir1.2-webkit2-4.1
 
 ## 動作要件
 
-- Windows 10/11 (x64) または Ubuntu 24.04（OVMS `python_on` パッケージに準拠）
+- Windows 10/11 (x64) または Ubuntu 22.04 以降 / RHEL 9+ (x64)
 - Microsoft Edge WebView2 ランタイム（Windows 11 およびほとんどの Windows 10 に同梱）
 - Linuxではネイティブウィンドウに WebKitGTK（`python3-gi` / `gir1.2-webkit2-4.1`）を使用（任意。無い場合はブラウザで起動）
 - ソースから実行する場合は Python 3.12 以上（配布exeはPython同梱）

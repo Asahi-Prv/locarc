@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the LocArc .deb package from a PyInstaller dist folder.
-# Run on Debian/Ubuntu (CI runs it on the ubuntu-24.04 runner).
+# Run on Debian/Ubuntu (CI runs it on the ubuntu-22.04 runner so the payload
+# keeps the oldest supported glibc).
 #
 #   packaging/linux/build-deb.sh dist/LocArc 1.2.3 LocArc-linux-x64.deb
 #

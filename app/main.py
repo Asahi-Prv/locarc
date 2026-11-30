@@ -736,24 +736,31 @@ def _linux_window_helper_path() -> Path:
     return Path(__file__).resolve().parent / "linux_window.py"
 
 
-def _system_python_with_webkit() -> str | None:
-    """Return a system Python that can import GTK3 + WebKit2 4.1, if any."""
+_WEBKIT_ABI = ("4.1", "4.0")
+
+
+def _system_python_with_webkit() -> tuple[str, str] | None:
+    """Return (system Python, WebKit2 ABI) that GTK3 + WebKit2 support.
+
+    Prefers WebKit2 4.1 (Ubuntu 22.04+) and falls back to the older 4.0 ABI.
+    """
     import shutil
 
-    probe = ("import gi; gi.require_version('Gtk', '3.0'); "
-             "gi.require_version('WebKit2', '4.1'); from gi.repository import Gtk, WebKit2")
     candidates = ["/usr/bin/python3", shutil.which("python3")]
     seen: set[str] = set()
-    for candidate in candidates:
-        if not candidate or candidate in seen:
+    for python in candidates:
+        if not python or python in seen:
             continue
-        seen.add(candidate)
-        try:
-            result = subprocess.run([candidate, "-c", probe], capture_output=True, timeout=20)
-        except Exception:
-            continue
-        if result.returncode == 0:
-            return candidate
+        seen.add(python)
+        for abi in _WEBKIT_ABI:
+            probe = ("import gi; gi.require_version('Gtk', '3.0'); "
+                     f"gi.require_version('WebKit2', '{abi}'); from gi.repository import Gtk, WebKit2")
+            try:
+                result = subprocess.run([python, "-c", probe], capture_output=True, timeout=20)
+            except Exception:
+                continue
+            if result.returncode == 0:
+                return python, abi
     return None
 
 
@@ -762,16 +769,21 @@ def _run_linux_webkit_window(url: str) -> bool:
 
     The packaged app bundles its own Python, which has no PyGObject/WebKit2, so
     on Linux the helper script runs under the distribution's Python. Returns
-    False (so the caller can fall back) when the helper cannot start.
+    False (so the caller falls back) when the helper is unavailable or the
+    session is headless.
     """
-    python = _system_python_with_webkit()
-    helper = _linux_window_helper_path()
-    if not python or not helper.is_file():
-        print("[desktop] WebKitGTK backend not available on this system")
+    if os.environ.get("DISPLAY") is None and os.environ.get("WAYLAND_DISPLAY") is None:
+        print("[desktop] no display server (headless); using the browser")
         return False
+    found = _system_python_with_webkit()
+    helper = _linux_window_helper_path()
+    if found is None or not helper.is_file():
+        print("[desktop] WebKitGTK backend is unavailable")
+        return False
+    python, abi = found
     try:
         proc = subprocess.Popen(
-            [python, str(helper), url],
+            [python, str(helper), url, abi],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
         )
     except Exception as e:

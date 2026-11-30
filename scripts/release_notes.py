@@ -43,7 +43,7 @@ window.
 Windows may show a SmartScreen warning because the executables are unsigned — choose
 **More info → Run anyway**.
 
-### Linux (Ubuntu 24.04)
+### Linux (Ubuntu 22.04 / 24.04 / 26.04, RHEL 9+)
 
 **Installer (recommended, Ubuntu/Debian)** — download `LocArc-linux-x64.deb` and install it:
 

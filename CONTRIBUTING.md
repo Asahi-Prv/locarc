@@ -16,7 +16,8 @@ conventions, and the review process.
 
 ## Development setup
 
-Requirements: Python 3.12+, Git, and Windows 10/11 or Ubuntu 24.04.
+Requirements: Python 3.12+, Git, and Windows 10/11 or Ubuntu 22.04+ (on 22.04,
+install Python 3.12 from deadsnakes or mise; 24.04+ ships it).
 
 ```bash
 git clone https://github.com/Asahi-Prv/locarc.git

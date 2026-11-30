@@ -3,8 +3,8 @@ Version: @VERSION@
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: libc6
-Recommends: python3-gi, gir1.2-webkit2-4.1
+Depends: libc6 (>= 2.35)
+Recommends: python3-gi, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0
 Maintainer: Asahi <Asahi-Prv@users.noreply.github.com>
 Homepage: https://github.com/Asahi-Prv/locarc
 Description: OpenVINO Model Server manager

@@ -16,7 +16,8 @@
 
 ## 開発環境のセットアップ
 
-必要なもの: Python 3.12 以上、Git、Windows 10/11 または Ubuntu 24.04。
+必要なもの: Python 3.12 以上、Git、Windows 10/11 または Ubuntu 22.04 以降
+（22.04 は deadsnakes か mise で Python 3.12 を導入。24.04 以降は標準で同梱）。
 
 ```bash
 git clone https://github.com/Asahi-Prv/locarc.git
