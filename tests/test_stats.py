@@ -1,5 +1,4 @@
-"""Usage statistics: local JSONL store, SSE probe, proxy instrumentation, API."""
-import json
+"""Usage statistics: local JSONL store, SSE probe, API."""
 import time
 
 import pytest
@@ -7,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app import stats
 from app.config import CONFIG_PATH
-from app.main import _stats_ctx, app
+from app.main import app
 
 client = TestClient(app)
 
@@ -150,76 +149,3 @@ def test_stats_enabled_config(clean_config):
 
 
 # ------------------------------------------------------------------ proxy hooks
-
-
-def test_proxy_injects_usage_and_captures_context():
-    body = json.dumps({"model": "m", "stream": True, "messages": []}).encode()
-    st = {"mode": "text_generation", "device": "GPU", "runtime_id": "ovms_x", "model": "m"}
-    new, cap = _stats_ctx("v3/chat/completions", body, st, {})
-    assert cap == {"kind": "chat", "model": "m", "mode": "text_generation",
-                   "device": "GPU", "runtime": "ovms_x", "stream": True}
-    assert json.loads(new)["stream_options"]["include_usage"] is True
-
-
-def test_proxy_skips_helper_calls_and_disabled_stats():
-    body = json.dumps({"model": "m", "stream": True}).encode()
-    # stream=false (auto titles) is left untouched and not recorded
-    one_shot = json.dumps({"model": "m", "stream": False}).encode()
-    new, cap = _stats_ctx("v3/chat/completions", one_shot, {"mode": "text_generation"}, {})
-    assert cap is None and new == one_shot
-    # stats disabled -> pure passthrough
-    new, cap = _stats_ctx("v3/chat/completions", body, {"mode": "text_generation"},
-                          {"stats_enabled": False})
-    assert cap is None and new == body
-    # non-chat, non-image paths are untouched
-    new, cap = _stats_ctx("v2/models/m/infer", body, {}, {})
-    assert cap is None and new == body
-    # malformed body never raises
-    new, cap = _stats_ctx("v3/chat/completions", b"{not json", {}, {})
-    assert cap is None and new == b"{not json"
-
-
-def test_proxy_captures_images_without_rewriting():
-    body = json.dumps({"model": "m", "prompt": "x"}).encode()
-    new, cap = _stats_ctx("v3/images/generations", body, {"device": "GPU"}, {})
-    assert cap == {"kind": "image", "model": "m", "mode": "", "device": "GPU", "runtime": ""}
-    assert new == body
-
-
-def test_proxy_streams_and_records_end_to_end(monkeypatch, clean_stats, clean_config):
-    import httpx
-
-    from app import main as mainmod
-
-    seen: dict = {}
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = json.loads(request.content)
-        sse = (
-            b'data: {"choices":[{"delta":{"role":"assistant","content":null}}]}\n\n'
-            b'data: {"choices":[{"delta":{"content":"OK"}}]}\n\n'
-            b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
-            b'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}\n\n'
-            b"data: [DONE]\n\n"
-        )
-        return httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"})
-
-    transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(mainmod, "_client", lambda: httpx.AsyncClient(transport=transport))
-    monkeypatch.setattr(mainmod.ovms.server, "status", lambda: {
-        "running": True, "ready": True, "mode": "text_generation",
-        "device": "GPU", "runtime_id": "r1", "model": "m"})
-
-    r = client.post("/proxy/v3/chat/completions",
-                    json={"model": "m", "stream": True,
-                          "messages": [{"role": "user", "content": "hi"}]})
-    assert r.status_code == 200 and "OK" in r.text
-    assert seen["body"]["stream_options"]["include_usage"] is True
-    runs = stats.load_runs()
-    assert len(runs) == 1
-    run = runs[0]
-    assert run["ok"] is True and run["done"] is True and run["stream"] is True
-    assert run["cancelled"] is False
-    assert run["model"] == "m" and run["device"] == "GPU" and run["runtime"] == "r1"
-    assert run["prompt_tokens"] == 4 and run["completion_tokens"] == 1
-    assert run["tokens_approx"] is False and run["finish_reason"] == "stop"

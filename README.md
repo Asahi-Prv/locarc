@@ -285,6 +285,9 @@ All state lives in one data directory:
   `dist\` to avoid OneDrive sync file locks.
 - **Weekly channel shows an unexpected structure error** — the upstream file listing changed;
   please open an issue.
+- **Filing a bug report** — paste the JSON from **Settings → Logs → Diagnostics** into the issue
+  (app/runtime versions, detected devices and the last load error, with secrets masked) to make
+  triage much faster.
 
 ## Project structure
 
@@ -294,8 +297,8 @@ locarc.spec            PyInstaller build configuration (onedir, windowed)
 build.bat / build.sh   Build scripts (Windows / Linux)
 run.bat / run.sh      Development launchers (Windows / Linux)
 app/
-  main.py             FastAPI routes, OVMS proxy, static hosting
-  ovms.py             Runtime discovery/installation and process control
+  main.py             FastAPI routes, GenAI proxy, static hosting
+  genai_engine.py     In-process OpenVINO GenAI engine (load / stream / cancel)
   models.py           Hugging Face / URL downloads and search, model library
   chats.py            Chat history persistence
   config.py           Paths, configuration, password hashing

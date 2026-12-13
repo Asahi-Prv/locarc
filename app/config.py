@@ -23,7 +23,6 @@ def _base_dir() -> Path:
 BASE_DIR = _base_dir()
 DATA_DIR = Path(os.environ.get("LOCARC_DATA") or str(BASE_DIR / "data")).resolve()
 MODELS_DIR = DATA_DIR / "models"        # downloaded models (one folder per model)
-RUNTIMES_DIR = DATA_DIR / "runtimes"    # installed ovms builds
 CONFIG_PATH = DATA_DIR / "config.json"
 PRESETS_PATH = DATA_DIR / "load_presets.json"  # per-model load options
 
@@ -67,11 +66,8 @@ DEFAULTS = {
     "target_device": "AUTO",
     "serve_mode": "auto",          # auto / classic / text_generation
     "extra_args": "",
-    "selected_runtime": None,      # dirname under data/runtimes
     "selected_model": None,        # dirname under data/models
-    "keep_runtimes": 3,            # old runtimes pruned after installs (0 = keep all)
     "hf_token": "",
-    "ovms_api_key": "",            # Bearer key required by OVMS itself (API_KEY env)
     "graph_cache": True,           # pass --cache_dir on loads (compiled-model cache)
     "stats_enabled": True,         # record local usage statistics (never sent anywhere)
     # self-update (packaged builds only); cached release info lives in config.json
@@ -91,7 +87,7 @@ def ensure_dirs() -> None:
     global _dirs_ready
     if _dirs_ready:
         return
-    for d in (DATA_DIR, MODELS_DIR, RUNTIMES_DIR):
+    for d in (DATA_DIR, MODELS_DIR):
         d.mkdir(parents=True, exist_ok=True)
     _dirs_ready = True
 

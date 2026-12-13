@@ -1,9 +1,9 @@
 """FastAPI backend for the LocArc UI."""
 from __future__ import annotations
 
-import asyncio
 import json
 import os
+import platform
 import queue
 import subprocess
 import sys
@@ -15,27 +15,27 @@ from pathlib import Path
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from . import chats as chatsvc
+from . import genai_engine as genai_mod
 from . import models as modelsvc
-from . import ovms, updater
 from . import stats as statsvc
 from . import tasks as taskmod
+from . import updater
 from .config import (
     APP_NAME,
     APP_VERSION,
     DATA_DIR,
     MODELS_DIR,
-    RUNTIMES_DIR,
     STATIC_DIR,
     get_preset,
     load_config,
     save_config,
     save_preset,
 )
-from .fsutil import is_within, rmtree
 from .i18n import normalize, tr
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION)
@@ -49,7 +49,7 @@ def _lang(request: Request | None) -> str:
 # ------------------------------------------------------------------ config / tasks
 
 
-SECRET_KEYS = ("hf_token", "ovms_api_key")
+SECRET_KEYS = ("hf_token",)
 
 
 @app.get("/api/config")
@@ -60,8 +60,7 @@ def api_get_config():
             "app_version": APP_VERSION,
             "legacy_install": bool(updater.legacy_install_markers()),
             "data_dir": str(DATA_DIR), "models_dir": str(MODELS_DIR),
-            "hf_token_set": bool(cfg.get("hf_token")),
-            "ovms_api_key_set": bool(cfg.get("ovms_api_key"))}
+            "hf_token_set": bool(cfg.get("hf_token"))}
 
 
 def _validated_port(value, key: str, lang: str) -> int:
@@ -138,100 +137,13 @@ def api_update_run(body: dict, request: Request):
     return {"task_id": tid}
 
 
-# ------------------------------------------------------------------ ovms runtime
-
-
-@app.get("/api/ovms/versions")
-def api_ovms_versions(request: Request, channel: str = "stable"):
-    lang = _lang(request)
-    if channel not in ("stable", "weekly"):
-        raise HTTPException(400, tr(lang, "err.bad_channel"))
+@app.get("/api/devices")
+def api_devices():
+    """Devices visible to the bundled OpenVINO runtime (CPU/GPU/NPU)."""
     try:
-        return ovms.list_versions(channel, lang=lang)
-    except Exception as e:
-        raise HTTPException(502, tr(lang, "err.versions_failed", error=e)) from e
-
-
-@app.get("/api/ovms/installed")
-def api_ovms_installed():
-    return ovms.installed()
-
-
-@app.get("/api/ovms/devices")
-def api_ovms_devices(refresh: int = 0):
-    """Devices available to the selected runtime (first call probes OpenVINO).
-
-    ``?refresh=1`` forces a re-detect: cached lists go stale when a GPU/NPU
-    driver is installed or updated after the first probe.
-    """
-    cfg = load_config()
-    runtime_id = cfg.get("selected_runtime") or ""
-    if not runtime_id:
-        return {"devices": None}
-    try:
-        return {"devices": ovms.probe_devices(runtime_id, refresh=bool(refresh))}
+        return {"devices": [d["id"] for d in genai_mod.list_devices()]}
     except Exception:
         return {"devices": None}
-
-
-@app.post("/api/ovms/install")
-def api_ovms_install(body: dict, request: Request):
-    lang = _lang(request)
-    url = (body.get("url") or "").strip()
-    label = (body.get("label") or "").strip() or "unknown"
-    channel = body.get("channel") or "stable"
-    sha = body.get("sha256_url") or None
-    if not ovms.is_allowed_url(url):
-        raise HTTPException(400, tr(lang, "err.url_not_allowed"))
-    if any(e["channel"] == channel and e["version"] == label and e["exe_ok"]
-           for e in ovms.installed()):
-        raise HTTPException(409, tr(lang, "err.runtime_already_installed", label=label))
-    tid = taskmod.create("ovms", tr(lang, "task.ovms_install", label=label), lang)
-    threading.Thread(target=ovms.install_worker, args=(tid, channel, label, url, sha), daemon=True).start()
-    return {"task_id": tid}
-
-
-@app.post("/api/ovms/install_latest")
-def api_ovms_install_latest(body: dict, request: Request):
-    lang = _lang(request)
-    channel = (body or {}).get("channel") or "stable"
-    try:
-        vers = ovms.list_versions(channel, lang=lang)
-    except Exception as e:
-        raise HTTPException(502, tr(lang, "err.versions_failed", error=e)) from e
-    if not vers:
-        raise HTTPException(404, tr(lang, "err.no_versions"))
-    v = vers[0]
-    if any(e["channel"] == channel and e["version"] == v["label"] and e["exe_ok"]
-           for e in ovms.installed()):
-        raise HTTPException(409, tr(lang, "err.runtime_already_installed", label=v["label"]))
-    tid = taskmod.create("ovms", tr(lang, "task.ovms_install", label=v["label"]), lang)
-    threading.Thread(target=ovms.install_worker,
-                     args=(tid, channel, v["label"], v["url"], v.get("sha256_url")),
-                     daemon=True).start()
-    return {"task_id": tid, "label": v["label"], "version": v["version"]}
-
-
-@app.post("/api/ovms/select")
-def api_ovms_select(body: dict, request: Request):
-    lang = _lang(request)
-    rid = body.get("id")
-    if rid is not None and not any(e["id"] == rid and e["exe_ok"] for e in ovms.installed()):
-        raise HTTPException(404, tr(lang, "err.runtime_not_found"))
-    return save_config({"selected_runtime": rid})
-
-
-@app.delete("/api/ovms/runtime/{rid}")
-def api_ovms_delete(rid: str, request: Request):
-    lang = _lang(request)
-    d = RUNTIMES_DIR / rid
-    if not is_within(d, RUNTIMES_DIR) or not d.is_dir():
-        raise HTTPException(404, tr(lang, "err.not_found"))
-    rmtree(d, lang=lang)
-    cfg = load_config()
-    if cfg.get("selected_runtime") == rid:
-        save_config({"selected_runtime": None})
-    return {"ok": True}
 
 
 # ------------------------------------------------------------------ models
@@ -284,20 +196,6 @@ def api_model_delete(name: str, request: Request):
     return {"ok": True}
 
 
-@app.post("/api/models/{name}/convert_tokenizer")
-def api_convert_tokenizer(name: str, request: Request):
-    """Create the tokenizer IR for an image-generation model (installs tools on first use)."""
-    lang = _lang(request)
-    model_dir = MODELS_DIR / name
-    if not is_within(model_dir, MODELS_DIR) or not model_dir.is_dir():
-        raise HTTPException(404, tr(lang, "err.model_not_found_id", name=name))
-    if not (load_config().get("selected_runtime") or ""):
-        raise HTTPException(400, tr(lang, "err.no_runtime"))
-    tid = taskmod.create("tokenizer", tr(lang, "task.tokenizer_title", name=name), lang)
-    threading.Thread(target=modelsvc.convert_tokenizer_worker, args=(tid, name), daemon=True).start()
-    return {"task_id": tid}
-
-
 @app.post("/api/models/download_hf")
 def api_dl_hf(body: dict, request: Request):
     lang = _lang(request)
@@ -348,7 +246,25 @@ def api_dl_url(body: dict, request: Request):
 
 @app.get("/api/server/status")
 def api_status():
-    return ovms.server.status()
+    return genai_mod.engine.status()
+
+
+@app.get("/api/diagnostics")
+def api_diagnostics():
+    """One-shot support bundle: versions, devices and the last load error.
+
+    Lets a user paste everything needed to triage a load failure (runtime
+    version, detected devices, load state/error, config with secrets masked)
+    into a bug report without collecting logs by hand.
+    """
+    return {
+        "app": {"name": APP_NAME, "version": APP_VERSION,
+                "os": f"{platform.system()} {platform.release()}",
+                "python": sys.version.split()[0]},
+        "runtimes": [],
+        "server": genai_mod.engine.status(),
+        "config": {k: ("" if k in SECRET_KEYS else v) for k, v in load_config().items()},
+    }
 
 
 @app.get("/api/model/load_options")
@@ -356,16 +272,16 @@ def api_load_options(model: str):
     """Defaults for the load dialog: saved per-model preset over global config."""
     cfg = load_config()
     p = get_preset(model)
-    runtime_id = cfg.get("selected_runtime") or ""
-    # Cached only: probing here would make the load dialog wait for OpenVINO.
-    # The UI fills in the full list asynchronously via /api/ovms/devices.
-    devices = ovms.cached_devices(runtime_id) if runtime_id else None
+    try:
+        devices = [d["id"] for d in genai_mod.list_devices()]
+    except Exception:
+        devices = None
     warnings: list[str] = []
     model_dir = MODELS_DIR / model
     meta = modelsvc.read_meta(model_dir)
     quant = modelsvc.quant_info(f"{model} {meta.get('origin', '')}")
     kind = modelsvc.detect_kind(model_dir) if model else "unknown"
-    if kind in ovms.GENAI_TASKS:
+    if kind in ('text_generation', 'embeddings', 'rerank', 'image_generation', 'text2speech', 'speech2text'):
         # OpenVINO GenAI loads the pipeline but then fails at generation time
         # without the tokenizer IR, which many community repos do not ship.
         candidates = [model_dir / "openvino_tokenizer.xml"]
@@ -454,17 +370,14 @@ def api_load(body: dict, request: Request):
     lang = _lang(request)
     cfg = load_config()
     model = (body.get("model") or cfg.get("selected_model") or "").strip()
-    runtime_id = cfg.get("selected_runtime") or ""
     if not model:
         raise HTTPException(400, tr(lang, "err.no_model_selected"))
-    if not runtime_id:
-        raise HTTPException(400, tr(lang, "err.no_runtime"))
 
     preset = get_preset(model)
     device = (body.get("device") or preset.get("device") or cfg.get("target_device") or "AUTO").strip()
     mode = (body.get("mode") or preset.get("mode") or cfg.get("serve_mode") or "auto").strip()
-    if mode not in ovms.VALID_MODES:
-        raise HTTPException(400, tr(lang, "err.bad_mode", allowed=" / ".join(ovms.VALID_MODES)))
+    if mode not in ("auto", "classic", "text_generation"):
+        raise HTTPException(400, tr(lang, "err.bad_mode", allowed="auto / classic / text_generation"))
     INT_KEYS = ("max_prompt_len", "cache_size", "max_num_seqs", "max_num_batched_tokens")
     STR_KEYS = ("kv_cache_precision", "pipeline_type")
     llm_options = {}
@@ -492,37 +405,34 @@ def api_load(body: dict, request: Request):
         except (TypeError, ValueError) as e:
             raise HTTPException(400, tr(lang, "err.bad_option_number", key=k)) from e
 
+    if mode not in ("auto", "text_generation"):
+        raise HTTPException(400, tr(lang, "err.genai_mode_unsupported", mode=mode))
+    genai_opts = dict(llm_options)
+    # the engine wants a real bool ("true"/"false" strings come from the preset)
+    genai_opts["enable_prefix_caching"] = llm_options.get("enable_prefix_caching", "true") != "false"
     try:
-        info = ovms.server.start(
-            runtime_id=runtime_id,
-            model=model,
-            mode=mode,
-            device=device,
-            rest_port=int(cfg.get("rest_port") or 8000),
-            grpc_port=int(cfg.get("grpc_port") or 9000),
-            bind_address=(cfg.get("bind_address") or "127.0.0.1").strip(),
-            extra_args=str(cfg.get("extra_args") or ""),
-            api_key=str(cfg.get("ovms_api_key") or ""),
-            llm_options=llm_options,
-            graph_cache=bool(cfg.get("graph_cache", True)),
-            lang=lang,
-        )
+        genai_mod.engine.load(model, device, genai_opts,
+                              graph_cache=bool(cfg.get("graph_cache", True)))
     except Exception as e:
         raise HTTPException(400, str(e)) from e
     save_preset(model, {"device": device, "mode": mode, **llm_options})
-    save_config({"selected_model": model, "selected_runtime": runtime_id})
-    return {"ok": True, **info}
+    save_config({"selected_model": model})
+    return {"ok": True, **genai_mod.engine.status()}
 
 
 @app.post("/api/model/unload")
 def api_unload():
-    ovms.server.stop()
+    genai_mod.engine.unload()
     return {"ok": True}
 
 
 @app.get("/api/server/logs")
 def api_logs(tail: int = 200):
-    return {"lines": ovms.server.tail(max(1, min(tail, 800)))}
+    st = genai_mod.engine.status()
+    lines = [f"[genai] load_state={st['load_state']} model={st.get('model') or '-'} device={st.get('device') or '-'}"]
+    if st.get("load_error"):
+        lines.append(f"[genai] {str(st['load_error'])[:400]}")
+    return {"lines": lines}
 
 
 # ------------------------------------------------------------------ chat sessions
@@ -602,127 +512,102 @@ def api_stats_clear():
     return {"ok": True}
 
 
-# ------------------------------------------------------------------ proxy to OVMS (avoids CORS)
-
-_proxy_client: httpx.AsyncClient | None = None
-_HOP_BY_HOP = {"host", "content-length", "connection", "transfer-encoding", "keep-alive",
-               "authorization",       # browser auth must not leak to OVMS
-               "accept-encoding"}     # keep identity: we stream raw bytes through
+# ------------------------------------------------------------------ proxy (GenAI engine)
 
 
-def _client() -> httpx.AsyncClient:
-    global _proxy_client
-    if _proxy_client is None:
-        _proxy_client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0))
-    return _proxy_client
-
-
-_STATS_CHAT_PATHS = ("v3/chat/completions", "v3/completions")
-_STATS_IMAGE_PATHS = ("v3/images/generations",)
-
-
-def _stats_ctx(path: str, body: bytes, st: dict, cfg: dict) -> tuple[bytes, dict | None]:
-    """Instrument one proxied request for the local statistics store.
-
-    Returns the body to forward and a capture context, or ``(body, None)`` when
-    the request is not recorded (statistics disabled, one-shot helper calls
-    without ``stream``, non-text-generation traffic). Recorded chat requests get
-    their body rewritten to ask OVMS for exact token usage
-    (``stream_options.include_usage``).
-    """
+def _genai_stats_ctx(cfg: dict, model: str, device: str) -> dict | None:
+    """Record one chat run against the in-process engine (streamed only)."""
     if cfg.get("stats_enabled", True) is False:
-        return body, None
-    chat = path in _STATS_CHAT_PATHS
-    image = path in _STATS_IMAGE_PATHS
-    if not (chat or image):
-        return body, None
+        return None
+    return {"kind": "chat", "model": model, "mode": "text_generation",
+            "device": device, "runtime": "genai", "stream": True}
+
+
+def _genai_sse(messages: list, params: dict, ctx: dict | None):
+    """OpenAI-compatible SSE chunks straight from the GenAI engine."""
+    def gen():
+        try:
+            model = genai_mod.engine.status().get("model") or "genai"
+            for channel, text in genai_mod.engine.stream_chat(messages, params):
+                delta = {"reasoning_content": text} if channel == "r" else {"content": text}
+                payload = {"id": "chatcmpl-genai", "object": "chat.completion.chunk",
+                           "model": model,
+                           "choices": [{"index": 0, "delta": delta}]}
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            yield "data: " + json.dumps({"id": "chatcmpl-genai", "object": "chat.completion.chunk",
+                                         "choices": [{"index": 0, "delta": {},
+                                                      "finish_reason": "stop"}]}) + "\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            usage = genai_mod.engine.last_usage or {}
+            if ctx is not None:
+                run = dict(ctx)
+                run.update(ok=not usage.get("error"), cancelled=bool(usage.get("cancelled")),
+                           completion_tokens=usage.get("completion_tokens"),
+                           ttft_ms=usage.get("ttft_ms"), total_ms=usage.get("total_ms"),
+                           tps=usage.get("tok_s"))
+                err = usage.get("error")
+                if err:
+                    run["error"] = str(err)[:200]
+                statsvc.record(run)
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+async def _genai_proxy(path: str, request: Request, cfg: dict):
+    """Serve /proxy chat completions from the in-process engine (no OVMS)."""
+    lang = _lang(request)
+    if path not in ("v3/chat/completions", "v3/completions"):
+        raise HTTPException(503, tr(lang, "err.genai_path_unsupported"))
+    eng = genai_mod.engine
+    if not eng.status().get("ready"):
+        raise HTTPException(503, tr(lang, "err.genai_not_loaded"))
+    raw = await request.body()
     try:
-        data = json.loads(body.decode("utf-8")) if body else {}
+        data = json.loads(raw.decode("utf-8")) if raw else {}
     except (ValueError, UnicodeDecodeError):
-        return body, None
+        raise HTTPException(400, "invalid JSON body") from None
     if not isinstance(data, dict):
-        return body, None
-    ctx = {"kind": "image" if image else "chat",
-           "model": str(data.get("model") or st.get("model") or ""),
-           "mode": str(st.get("mode") or ""),
-           "device": str(st.get("device") or ""),
-           "runtime": str(st.get("runtime_id") or "")}
-    if image:
-        return body, ctx
-    # Auto-title and other one-shot helper calls (stream=false) are not recorded.
-    if data.get("stream") is not True or st.get("mode") != "text_generation":
-        return body, None
-    ctx["stream"] = True
-    opts = data.get("stream_options")
-    if not isinstance(opts, dict):
-        opts = {}
-    if opts.get("include_usage") is not True:
-        opts["include_usage"] = True
-        data["stream_options"] = opts
-        return json.dumps(data, ensure_ascii=False).encode("utf-8"), ctx
-    return body, ctx
+        raise HTTPException(400, "invalid JSON body")
+    if path == "v3/completions":
+        prompt = data.get("prompt")
+        messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else []
+    else:
+        messages = data.get("messages") or []
+    if not isinstance(messages, list) or not messages:
+        raise HTTPException(400, tr(lang, "err.no_model_selected"))
+    params = {k: data[k] for k in ("max_tokens", "max_completion_tokens", "temperature",
+                                   "top_p", "top_k", "repetition_penalty",
+                                   "suppress_thinking") if k in data}
+    if "max_tokens" not in params and "max_completion_tokens" in params:
+        params["max_tokens"] = params["max_completion_tokens"]
+    st = eng.status()
+    ctx = _genai_stats_ctx(cfg, str(data.get("model") or st.get("model") or ""),
+                           str(st.get("device") or ""))
+    if data.get("stream") is True:
+        return _genai_sse(messages, params, ctx)
+    # one-shot helpers (auto-title etc.): blocking, run off the event loop
+    def complete():
+        parts = list(eng.stream_chat(messages, params))
+        usage = eng.last_usage or {}
+        reasoning = "".join(t for ch, t in parts if ch == "r")
+        content = "".join(t for ch, t in parts if ch == "c")
+        message = {"role": "assistant", "content": content}
+        if reasoning:
+            message["reasoning_content"] = reasoning
+        return JSONResponse({"id": "chatcmpl-genai", "object": "chat.completion",
+                             "model": st.get("model") or "genai",
+                             "choices": [{"index": 0,
+                                          "message": message,
+                                          "finish_reason": "stop"}],
+                             "usage": {"prompt_tokens": usage.get("prompt_tokens", 0),
+                                       "completion_tokens": usage.get("completion_tokens", 0)}})
+    return await run_in_threadpool(complete)
 
 
 @app.api_route("/proxy/{path:path}", methods=["GET", "POST"])
 async def api_proxy(path: str, request: Request):
-    st = ovms.server.status()
-    if not st.get("running"):
-        raise HTTPException(503, tr(_lang(request), "err.ovms_not_running"))
-    cfg = load_config()
-    host = cfg.get("bind_address") or "127.0.0.1"
-    if host in ("0.0.0.0", "::"):
-        host = "127.0.0.1"
-    url = f"http://{host}:{cfg.get('rest_port', 8000)}/{path}"
-    if request.url.query:
-        url += "?" + request.url.query
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
-    headers["accept-encoding"] = "identity"  # ask OVMS for plain bytes; we stream them through
-    api_key = cfg.get("ovms_api_key") or ""
-    if api_key:
-        headers["authorization"] = f"Bearer {api_key}"  # inject; browsers never see the key
-    body = await request.body()
-    body, cap = _stats_ctx(path, body, st, cfg)
-    req = _client().build_request(request.method, url, headers=headers, content=body)
-    sent_at = time.perf_counter()
-    try:
-        r = await _client().send(req, stream=True)
-    except Exception as e:
-        if cap is not None:
-            statsvc.record({**cap, "ok": False, "error": f"connect {type(e).__name__}"})
-        raise
-    probe = statsvc.StreamProbe(sent_at) if cap is not None and cap["kind"] == "chat" else None
-
-    async def gen():
-        error: BaseException | None = None
-        try:
-            # aiter_bytes, not aiter_raw: decode content-encoding so the UI never
-            # receives compressed bytes (we do not forward the encoding header).
-            async for chunk in r.aiter_bytes():
-                if probe is not None:
-                    probe.feed(chunk)
-                yield chunk
-        except BaseException as e:
-            error = e
-            raise
-        finally:
-            await r.aclose()
-            if cap is not None:
-                run = dict(cap)
-                run["ok"] = error is None and r.status_code < 400
-                # client aborts close the generator; anything else is a failure
-                run["cancelled"] = isinstance(error, (GeneratorExit, asyncio.CancelledError))
-                if error is not None:
-                    run["error"] = type(error).__name__
-                elif r.status_code >= 400:
-                    run["error"] = f"http {r.status_code}"
-                if probe is not None:
-                    run.update(probe.result())
-                else:
-                    run["total_ms"] = max(0, int((time.perf_counter() - sent_at) * 1000))
-                statsvc.record(run)
-
-    out_headers = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "cache-control")}
-    return StreamingResponse(gen(), status_code=r.status_code, headers=out_headers)
+    return await _genai_proxy(path, request, load_config())
 
 
 # ------------------------------------------------------------------ static UI
@@ -884,7 +769,7 @@ def _run_desktop(url: str, port: int, log_config) -> None:
         while True:
             time.sleep(3600)  # keep the server alive; quit from the app UI
     try:
-        ovms.server.stop()  # never leave OVMS (and its RAM/VRAM) behind
+        genai_mod.engine.unload()  # free the compiled model (RAM/VRAM) on exit
     except Exception:
         pass
     server.should_exit = True
@@ -903,13 +788,6 @@ def main():
     else:
         from uvicorn.config import LOGGING_CONFIG
         log_config = LOGGING_CONFIG
-
-    try:  # leftovers from a force-killed older build would hold the OVMS ports
-        killed = ovms.cleanup_orphans()
-        if killed:
-            print(f"[ovms] cleaned up orphaned processes from a previous run: {killed}")
-    except Exception:
-        pass
 
     port = int(cfg.get("ui_port") or 8810)
     url = f"http://127.0.0.1:{port}"

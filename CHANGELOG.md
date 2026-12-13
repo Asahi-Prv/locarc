@@ -5,6 +5,50 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 
+## [Unreleased]
+
+### Added
+
+- Experimental in-process **OpenVINO GenAI engine** (Settings → 推論エンジン →
+  `inference_engine: "genai"`): loads OpenVINO IR models directly with
+  `openvino-genai` — no runtime download/install, no tokenizer IR conversion,
+  no child process or ports. Chat completions stream from the in-process
+  pipeline using the same OpenAI-shaped SSE the UI already parses;
+  `/api/server/status`, the device list, unload and logs all follow the engine
+  flag, and usage stats are recorded locally as before. Text generation only
+  for now (image generation and the OVMS REST/gRPC API stay on the classic
+  engine), and continuous batching is opt-in until the openvino-genai 2026.5.1
+  `sampler_num_threads` issue is fixed upstream. Model kind (LLM / VLM) is
+  detected data-driven from the model directory contents, so VLM exports
+  (Qwen3.5-style `openvino_language_model.xml` layouts) chat through
+  `VLMPipeline`, including images attached in the UI (decoded via Pillow and
+  passed as tensors); adding new model families is a table row, not a code
+  branch.
+  Reasoning models are handled too: an incremental splitter reads the thinking
+  block state from the rendered prompt (templates that auto-open the block),
+  streams reasoning as OpenAI `reasoning_content` deltas the UI already
+  renders, and honors `suppress_thinking` by dropping it instead.
+
+### Removed
+
+- The OVMS engine path is gone. Deleted: the runtime manager (`ovms.py`,
+  `ovms_assets.py`, `ovms_linux.py`, ~1400 lines) with its download/install
+  flow and the `/api/ovms/*` endpoints, the Settings runtime panel, the OVMS
+  REST/gRPC proxy passthrough, and tokenizer IR conversion (backend worker,
+  endpoint, and load-dialog button). Inference now always runs in-process
+  through OpenVINO GenAI, so no runtime install is needed before the first
+  model load — which also removes child-process/port management entirely.
+  Image generation and the external OVMS REST API are dropped for now
+  (GenAI `Text2ImagePipeline` support may return later). The
+  `inference_engine` setting and the `selected_runtime` / `keep_runtimes` /
+  `ovms_api_key` config keys are removed; existing downloaded models in
+  `data/models` are reused as-is.
+
+### Fixed
+
+- HF download tasks now switch to "almost done — writing files to disk" once all
+  bytes are in, so the long hf-xet reconstruction tail no longer looks stuck.
+
 ## [26.11.4] - 2026-11-30
 
 ### Fixed

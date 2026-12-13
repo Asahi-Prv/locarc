@@ -28,6 +28,98 @@ def test_static_ui_is_served():
     assert "renderMarkdown" in client.get("/markdown.js").text
 
 
+def test_diagnostics_masks_secrets():
+    save_config({"hf_token": "tok", "ovms_api_key": "key"})
+    r = client.get("/api/diagnostics")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["app"]["version"]
+    assert isinstance(d["runtimes"], list)
+    assert d["server"]["running"] is False
+    assert d["config"]["hf_token"] == ""
+    reset_config()
+
+
+def test_genai_kind_detection(tmp_path):
+    """Model kind comes from directory contents (data), not hardcoded names."""
+    from app.genai_engine import detect_kind
+
+    # VLM marker wins over llm (VLM exports may also carry other files)
+    vlm = tmp_path / "vlm"
+    vlm.mkdir()
+    (vlm / "openvino_language_model.xml").write_text("", encoding="utf-8")
+    (vlm / "openvino_text_embeddings_model.xml").write_text("", encoding="utf-8")
+    assert detect_kind(vlm)["kind"] == "vlm"
+    assert detect_kind(vlm)["pipeline"] == "VLMPipeline"
+
+    llm = tmp_path / "llm"
+    llm.mkdir()
+    (llm / "openvino_model.xml").write_text("", encoding="utf-8")
+    (llm / "openvino_tokenizer.xml").write_text("", encoding="utf-8")
+    assert detect_kind(llm)["kind"] == "llm"
+
+    # nothing recognizable -> clear error naming the markers we looked for
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(FileNotFoundError):
+        detect_kind(empty)
+
+
+def test_genai_status_running_while_loading():
+    """During compilation (no pipeline yet) the UI must still see 'running':
+    its spinner and Load/Unload button visibility keys off that flag."""
+    from app.genai_engine import Engine
+
+    eng = Engine()
+    assert eng.status()["running"] is False  # idle
+    eng._load_state = "loading"  # pipe is still None here, like real compile
+    st = eng.status()
+    assert st["running"] is True and st["ready"] is False
+    eng._load_state = "ready"
+    assert eng.status()["ready"] is True
+    eng._load_state = "failed"
+    assert eng.status()["running"] is False
+
+
+def test_genai_engine_wiring(monkeypatch):
+    """The genai flag routes load/status/unload/proxy to the in-process engine."""
+    from app import genai_engine as gemod
+
+    loaded = {}
+    monkeypatch.setattr(gemod.engine, "load",
+                        lambda model, device, llm_options=None, graph_cache=True:
+                        loaded.update(model=model, device=device))
+    monkeypatch.setattr(gemod.engine, "status", lambda: {
+        "running": True, "ready": False, "pid": None, "exit_code": None,
+        "load_state": "loading", "load_error": None,
+        "model": "m", "device": "CPU", "mode": "text_generation", "runtime_id": "genai"})
+    unload_calls = []
+    monkeypatch.setattr(gemod.engine, "unload", lambda: unload_calls.append(1))
+    save_config({"inference_engine": "genai"})
+    try:
+        # load: no runtime required, engine.load called, preset/config saved
+        r = client.post("/api/model/load", json={"model": "m", "device": "CPU"})
+        assert r.status_code == 200 and r.json()["ok"] is True
+        assert loaded == {"model": "m", "device": "CPU"}
+        assert load_config()["selected_model"] == "m"
+        # status comes from the engine
+        assert client.get("/api/server/status").json()["load_state"] == "loading"
+        # devices are listed without a runtime
+        r = client.get("/api/devices")
+        assert r.status_code == 200 and r.json()["devices"] is not None
+        # unsupported proxied paths are rejected; chat needs a loaded model first
+        assert client.get("/proxy/v3/models").status_code == 503
+        r = client.post("/proxy/v3/chat/completions", json={"messages": []})
+        assert r.status_code == 503  # engine not ready (monkeypatched status)
+        # unload goes to the engine
+        assert client.post("/api/model/unload").json()["ok"] is True
+        assert unload_calls == [1]
+    finally:
+        reset_config()
+    # back on the ovms engine, status is the OVMS server again
+    assert "running" in client.get("/api/server/status").json()
+
+
 def test_config_defaults_and_port_validation():
     reset_config()
     cfg = client.get("/api/config").json()
@@ -50,9 +142,10 @@ def test_graph_cache_default_toggle_and_migration():
 
 
 def test_errors_are_localized():
-    r = client.get("/api/ovms/versions?channel=bogus", headers={"Accept-Language": "en"})
-    assert r.status_code == 400 and "stable" in r.json()["detail"]
-    r = client.get("/api/ovms/versions?channel=bogus", headers={"Accept-Language": "ja"})
+    body = {"model": "m", "mode": "bogus"}
+    r = client.post("/api/model/load", json=body, headers={"Accept-Language": "en"})
+    assert r.status_code == 400 and "auto" in r.json()["detail"]
+    r = client.post("/api/model/load", json=body, headers={"Accept-Language": "ja"})
     assert r.status_code == 400 and "いずれか" in r.json()["detail"]
 
 
@@ -155,7 +248,6 @@ def test_chat_history_export_import_reset():
 
 def test_path_traversal_is_rejected():
     reset_config()
-    assert client.delete("/api/ovms/runtime/..%5C..%5CWindows").status_code == 404
     assert client.delete("/api/models/..%5Cconfig.json").status_code == 404
 
 
@@ -322,50 +414,6 @@ def test_load_options_reports_quantization():
     r = client.get("/api/model/load_options?model=Qwen3-8B-int4-ov")
     assert r.json()["quant"] == "int4" and r.json()["cw"] is False
     reset_config()
-
-
-def test_tokenizer_target_dir(tmp_path):
-    from app.models import tokenizer_target_dir
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    assert tokenizer_target_dir(plain) == plain
-    nested = tmp_path / "nested"
-    (nested / "tokenizer").mkdir(parents=True)
-    assert tokenizer_target_dir(nested) == nested / "tokenizer"
-
-
-def test_convert_tokenizer_endpoint(monkeypatch):
-    reset_config()
-    from app import models as modelsvc
-    from app.config import MODELS_DIR
-    model = MODELS_DIR / "imgmodel2"
-    model.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(modelsvc, "convert_tokenizer_worker", lambda tid, name: None)
-    client.post("/api/config", json={"selected_runtime": "r1"})
-    r = client.post("/api/models/imgmodel2/convert_tokenizer")
-    assert r.status_code == 200
-    assert any(t["kind"] == "tokenizer" for t in client.get("/api/tasks").json())
-    assert client.post("/api/models/nope/convert_tokenizer").status_code == 404
-    reset_config()
-
-
-def test_port_busy_detection():
-    import socket
-
-    from app.ovms import _port_busy
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen(1)
-    port = server.getsockname()[1]
-    assert _port_busy(port) is True
-    server.close()
-    assert _port_busy(port) is False
-
-
-def test_cleanup_orphans_non_windows():
-    from app import ovms
-    if os.name != "nt":
-        assert ovms.cleanup_orphans() == []
 
 
 def test_bind_to_job_does_not_raise():
@@ -710,22 +758,17 @@ def test_config_cache_invalidates_on_change():
 
 
 def test_normalize_devices():
-    from app.ovms import normalize_devices
+    from app.genai_engine import normalize_devices
     assert normalize_devices(["GPU.0", "GPU.1", "GPU.02", "CPU", "NPU", "cpu", "gpu.1"]) == \
         ["CPU", "GPU", "GPU.1", "GPU.2", "NPU"]
     assert normalize_devices([]) == []
 
 
-def test_devices_from_library_missing(tmp_path):
-    from app.ovms import _devices_from_library
-    assert _devices_from_library(tmp_path) == []
-
-
 def test_load_options_uses_cached_devices(monkeypatch):
     reset_config()
-    from app import ovms
-    monkeypatch.setattr(ovms, "cached_devices", lambda runtime_id: ["CPU", "NPU"])
-    client.post("/api/config", json={"selected_runtime": "some-runtime"})
+    from app import genai_engine as gemod
+    monkeypatch.setattr(gemod, "list_devices",
+                        lambda: [{"id": "CPU", "name": "x"}, {"id": "NPU", "name": "y"}])
     r = client.get("/api/model/load_options?model=anything")
     assert r.status_code == 200 and r.json()["devices"] == ["CPU", "NPU"]
     reset_config()
@@ -733,45 +776,18 @@ def test_load_options_uses_cached_devices(monkeypatch):
 
 def test_devices_endpoint(monkeypatch):
     reset_config()
-    from app import ovms
-    client.post("/api/config", json={"selected_runtime": "some-runtime"})
-    monkeypatch.setattr(ovms, "probe_devices",
-                        lambda runtime_id, lang=None, refresh=False: ["CPU", "NPU"])
-    r = client.get("/api/ovms/devices")
+    from app import genai_engine as gemod
+    monkeypatch.setattr(gemod, "list_devices",
+                        lambda: [{"id": "CPU", "name": "x"}, {"id": "NPU", "name": "y"}])
+    r = client.get("/api/devices")
     assert r.status_code == 200 and r.json()["devices"] == ["CPU", "NPU"]
-    monkeypatch.setattr(ovms, "probe_devices",
-                        lambda runtime_id, lang=None, refresh=False: None)
-    assert client.get("/api/ovms/devices").json()["devices"] is None
-    # ?refresh=1 must be forwarded (re-detect after a driver install)
-    monkeypatch.setattr(ovms, "probe_devices",
-                        lambda runtime_id, lang=None, refresh=False:
-                        ["CPU", "GPU", "NPU"] if refresh else ["CPU", "GPU"])
-    assert client.get("/api/ovms/devices").json()["devices"] == ["CPU", "GPU"]
-    assert client.get("/api/ovms/devices?refresh=1").json()["devices"] == ["CPU", "GPU", "NPU"]
+
+    def boom():
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(gemod, "list_devices", boom)
+    assert client.get("/api/devices").json()["devices"] is None
     reset_config()
-
-
-def test_probe_devices_refresh_bypasses_cache(monkeypatch):
-    from app import ovms
-    from app.config import RUNTIMES_DIR
-    runtime = RUNTIMES_DIR / "rt-refresh-test"
-    (runtime / "ovms").mkdir(parents=True, exist_ok=True)
-    exe = runtime / "ovms" / ("ovms.exe" if os.name == "nt" else "ovms")
-    exe.write_text("", encoding="utf-8")
-    (runtime / "runtime.json").write_text('{"devices": ["CPU", "GPU"]}', encoding="utf-8")
-
-    calls = {"n": 0}
-
-    def fake_library(_dir):
-        calls["n"] += 1
-        return ["CPU", "GPU", "NPU"]
-
-    monkeypatch.setattr(ovms, "_devices_from_library", fake_library)
-    assert ovms.probe_devices("rt-refresh-test") == ["CPU", "GPU"]  # cached
-    assert calls["n"] == 0
-    assert ovms.probe_devices("rt-refresh-test", refresh=True) == ["CPU", "GPU", "NPU"]
-    assert calls["n"] == 1
-    assert ovms.probe_devices("rt-refresh-test") == ["CPU", "GPU", "NPU"]  # cache rewritten
 
 
 def test_update_script_is_pid_reuse_safe(tmp_path):
@@ -900,32 +916,6 @@ def test_release_notes_parsing():
     assert parse_subject("fix(ui): align button") == ("fix", "**ui**: align button")
     assert parse_subject("chore!: drop old layout") == ("chore", "drop old layout")
     assert parse_subject("plain commit message") is None
-
-
-def test_runtime_env_embeddable_layout(tmp_path):
-    from app.ovms import _runtime_env
-    pkg = tmp_path / "ovms"
-    pydir = pkg / "python"
-    pydir.mkdir(parents=True)
-    (pydir / "python312._pth").write_text(
-        "python312\r\n.\r\nScripts\r\nLib\\site-packages\r\nimport site\r\n", encoding="utf-8")
-    (pkg / "ovms.exe").write_text("")
-    env = _runtime_env(pkg / "ovms.exe")
-    assert env["PYTHONHOME"] == str(pydir)
-    entries = env["PYTHONPATH"].split(os.pathsep)
-    assert entries[0] == str(pydir / "python312")
-    assert str(pydir) in entries
-    assert str(pydir / "Lib" / "site-packages") in entries
-
-
-def test_runtime_env_classic_layout(tmp_path):
-    from app.ovms import _runtime_env
-    pkg = tmp_path / "ovms"
-    (pkg / "python" / "Lib").mkdir(parents=True)
-    (pkg / "ovms.exe").write_text("")
-    env = _runtime_env(pkg / "ovms.exe")
-    assert env["PYTHONHOME"] == str(pkg / "python")
-    assert "PYTHONPATH" not in env
 
 
 def test_i18n_fallback():

@@ -276,6 +276,9 @@ JSON（`true`/`false`・数値・`[...]`・`{...}`）として解釈できるテ
   コピーするため、OneDriveの同期ロックを回避します。
 - **Weekly で一覧構造エラーが出る** — 上流のファイル一覧構造が変わっています。Issueで
   報告してください。
+- **不具合を報告するとき** — 「設定 → ログ → 診断情報」でコピーできるJSON（アプリ/ランタイムの
+  バージョン、検出デバイス、直近のロードエラーを含み、シークレットはマスク済み）を
+  Issueに貼り付けると切り分けが速くなります。
 
 ## プロジェクト構成
 
@@ -285,8 +288,8 @@ locarc.spec           PyInstallerビルド設定（onedir・windowed）
 build.bat / build.sh  ビルドスクリプト（Windows / Linux）
 run.bat / run.sh      開発用ランチャー（Windows / Linux）
 app/
-  main.py             FastAPIルート、OVMSプロキシ、静的配信
-  ovms.py             ランタイム検出/インストール、プロセス制御
+  main.py             FastAPIルート、GenAIプロキシ、静的配信
+  genai_engine.py     アプリ内 OpenVINO GenAI エンジン（ロード/生成/中止）
   models.py           Hugging Face / URLダウンロード・検索、モデル管理
   chats.py            チャット履歴の永続化
   config.py           パス・設定・パスワードハッシュ

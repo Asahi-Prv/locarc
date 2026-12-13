@@ -142,9 +142,6 @@ function toast(msg, isErr = false) {
   toastTimer = setTimeout(() => tEl.classList.add("hidden"), 4000);
 }
 
-function channel() {
-  return (document.querySelector('input[name="channel"]:checked') || {}).value || "stable";
-}
 
 // ------------------------------------------------------------ paint scheduling
 
@@ -181,12 +178,7 @@ function showView(v) {
   $$(".view").forEach(x => x.classList.toggle("active", x.id === "view-" + v));
   if (v === "models") loadModels();
   if (v === "stats") loadStats();
-  if (v === "settings") {
-    loadInstalled(); loadLogs();
-    // auto-fetch the version list on first visit / channel switch (cheap to skip
-    // when the list for the current channel is already loaded)
-    if (!state.versions.length || state.versionsChannel !== channel()) fetchVersions();
-  }
+  if (v === "settings") loadLogs();
 }
 
 // ------------------------------------------------------------ config
@@ -200,13 +192,7 @@ function secretField(sel, isSet, placeholder) {
 
 async function loadConfig() {
   state.cfg = await api("/api/config");
-  $("#cfgBind").value = state.cfg.bind_address || "127.0.0.1";
   secretField("#cfgToken", state.cfg.hf_token_set, t("settings.hf_token_placeholder"));
-  secretField("#cfgOvmsKey", state.cfg.ovms_api_key_set, "API_KEY");
-  $("#cfgRest").value = state.cfg.rest_port || 8000;
-  $("#cfgGrpc").value = state.cfg.grpc_port || 9000;
-  $("#cfgExtra").value = state.cfg.extra_args || "";
-  $("#cfgKeepRuntimes").value = state.cfg.keep_runtimes ?? 3;
   $("#cfgVersion").textContent = state.cfg.app_version || "-";
   $("#updCurrent").textContent = state.cfg.app_version || "-";
   $("#chkUpdateCheck").checked = state.cfg.update_check_enabled !== false;
@@ -226,25 +212,15 @@ $("#btnClearToken").addEventListener("click", () => {
   $("#cfgToken").value = ""; $("#cfgToken").dataset.forceClear = "1";
   toast(t("settings.hf_cleared"));
 });
-$("#btnClearOvmsKey").addEventListener("click", () => {
-  $("#cfgOvmsKey").value = ""; $("#cfgOvmsKey").dataset.forceClear = "1";
-  toast(t("settings.key_cleared"));
-});
+
 
 $("#btnCfgSave").addEventListener("click", async () => {
   const body = {
-    bind_address: $("#cfgBind").value.trim() || "127.0.0.1",
-    rest_port: Number($("#cfgRest").value) || 8000,
-    grpc_port: Number($("#cfgGrpc").value) || 9000,
-    extra_args: $("#cfgExtra").value,
     graph_cache: $("#cfgGraphCache").checked,
   };
-  const keepRt = parseInt($("#cfgKeepRuntimes").value, 10);
-  body.keep_runtimes = Number.isFinite(keepRt) ? Math.max(0, Math.min(50, keepRt)) : 3;
   // secrets: send only when changed (or explicitly cleared)
-  const tok = $("#cfgToken"), key = $("#cfgOvmsKey");
+  const tok = $("#cfgToken");
   if (tok.value.trim() || tok.dataset.forceClear) body.hf_token = tok.value.trim();
-  if (key.value.trim() || key.dataset.forceClear) body.ovms_api_key = key.value.trim();
   try {
     state.cfg = await api("/api/config", { method: "POST", body });
     $("#cfgSaved").textContent = t("settings.saved");
@@ -333,145 +309,6 @@ function showUpdateRestartOverlay() {
   note.textContent = t("settings.update_restarting");
   document.body.appendChild(note);
 }
-
-// ------------------------------------------------------------ OVMS runtime (settings)
-
-const VERSIONS_MAX = 10;
-
-async function fetchVersions() {
-  const ch = channel();
-  const sel = $("#selVersion");
-  sel.innerHTML = `<option value="">${esc(t("settings.version_fetching"))}</option>`;
-  state.versionsChannel = ch;
-  try {
-    const all = await api(`/api/ovms/versions?channel=${ch}`);
-    state.versions = all.slice(0, VERSIONS_MAX);
-    if (!all.length) {
-      sel.innerHTML = `<option value="">${esc(t("settings.version_not_found"))}</option>`;
-      return;
-    }
-    renderVersionOptions();
-    $("#installHint").textContent = t("settings.versions_shown",
-      { shown: state.versions.length, total: all.length });
-  } catch (e) {
-    sel.innerHTML = `<option value="">${esc(t("settings.version_fetch_failed"))}</option>`;
-    if (state.versionsChannel === ch) $("#installHint").textContent = e.message;
-  }
-}
-
-// versions already on disk and intact (installing them again is refused)
-function installedHealthy() {
-  return new Set(state.installed.filter(r => r.exe_ok && r.channel === state.versionsChannel)
-    .map(r => r.version));
-}
-
-function renderVersionOptions() {
-  if (!state.versions.length) return;
-  const inst = installedHealthy();
-  $("#selVersion").innerHTML = state.versions.map((v, i) => {
-    const date = (v.published_at || "").slice(0, 10);
-    const have = inst.has(v.label);
-    return `<option value="${i}"${have ? " disabled" : ""}>${esc(v.label)} — ${fmtBytes(v.size)}${date ? " — " + date : ""}${have ? " — " + t("settings.installed_tag") : ""}</option>`;
-  }).join("");
-}
-
-$("#btnVersions").addEventListener("click", fetchVersions);
-$$('input[name="channel"]').forEach(r => r.addEventListener("change", fetchVersions));
-
-$("#btnInstall").addEventListener("click", async () => {
-  const v = state.versions[Number($("#selVersion").value)];
-  if (!v) { toast(t("settings.choose_version"), true); return; }
-  if (installedHealthy().has(v.label)) { toast(t("settings.already_installed"), true); return; }
-  try {
-    await api("/api/ovms/install", { method: "POST", body: v });
-    toast(t("settings.install_started", { label: v.label }));
-    loadTasks();
-  } catch (e) { toast(e.message, true); }
-});
-
-// recommended path for beginners: always the latest stable build
-$("#btnInstallRecommended").addEventListener("click", async () => {
-  const b = $("#btnInstallRecommended");
-  b.disabled = true;
-  try {
-    const r = await api("/api/ovms/install_latest", { method: "POST", body: { channel: "stable" } });
-    toast(t("settings.install_started_tasks", { label: r.label }));
-    loadTasks();
-  } catch (e) { toast(e.message, true); }
-  b.disabled = false;
-});
-
-async function loadInstalled() {
-  state.installed = await api("/api/ovms/installed");
-  // auto-select the newest usable runtime when nothing valid is selected
-  const ok = state.installed.filter(r => r.exe_ok);
-  const selValid = ok.some(r => r.id === state.cfg.selected_runtime);
-  if (!selValid && ok.length) {
-    try {
-      state.cfg = await api("/api/ovms/select", { method: "POST", body: { id: ok[0].id } });
-      toast(t("settings.runtime_auto", { label: ok[0].label }));
-    } catch { /* ignore */ }
-  }
-  const badge = $("#runtimeStatus");
-  if (ok.length) {
-    badge.textContent = state.cfg.selected_runtime
-      ? `${t("status.selected")}: ${state.cfg.selected_runtime}` : t("status.none_selected");
-    badge.className = state.cfg.selected_runtime ? "badge on" : "badge starting";
-  } else {
-    badge.textContent = t("status.not_installed");
-    badge.className = "badge off";
-  }
-  renderSetup();
-  const el = $("#installedList");
-  if (!state.installed.length) {
-    el.innerHTML = `<span class="muted">${esc(t("settings.installed_none"))}</span>`;
-    $("#runtimeTotal").textContent = "";
-    return;
-  }
-  $("#runtimeTotal").textContent = t("settings.total_size",
-    { size: fmtBytes(state.installed.reduce((a, r) => a + (r.size || 0), 0)) });
-  const sel = state.cfg.selected_runtime;
-  el.innerHTML = state.installed.map(r => {
-    const broken = (r.missing || []).length > 0;
-    return `
-    <div class="item">
-      <div class="top">
-        <label>
-          <input type="radio" name="runtime" value="${esc(r.id)}" ${r.id === sel ? "checked" : ""} ${r.exe_ok ? "" : "disabled"}>
-          <span class="name">${esc(r.label)}</span>
-        </label>
-        <span class="tag">${esc(r.channel)}</span>
-        ${r.size ? `<span class="tag">${esc(fmtBytes(r.size))}</span>` : ""}
-        ${r.id === sel ? `<span class="tag selected">${esc(t("status.selected"))}</span>` : ""}
-        ${broken ? `<span class="tag unknown" title="${esc(r.missing.join(", "))}">${esc(t("settings.broken_short"))}</span>`
-                 : (r.exe_ok ? "" : `<span class="tag unknown">${esc(t("status.no_exe"))}</span>`)}
-        <span class="actions">
-          <button class="btn small danger" data-del-runtime="${esc(r.id)}">${esc(t("common.delete"))}</button>
-        </span>
-      </div>
-      <div class="sub">${esc(r.id)}${broken ? ` — ${esc(t("settings.runtime_broken", { files: r.missing.join(", ") }))}` : ""}</div>
-    </div>`;
-  }).join("");
-  $$('input[name="runtime"]', el).forEach(radio => radio.addEventListener("change", async () => {
-    try {
-      state.cfg = await api("/api/ovms/select", { method: "POST", body: { id: radio.value } });
-      loadInstalled();
-      toast(t("settings.runtime_selected", { id: radio.value }));
-    } catch (e) { toast(e.message, true); }
-  }));
-  $$("[data-del-runtime]", el).forEach(b => b.addEventListener("click", async () => {
-    if (!(await confirmDlg(t("settings.confirm_delete_runtime", { id: b.dataset.delRuntime })))) return;
-    try { await api(`/api/ovms/runtime/${encodeURIComponent(b.dataset.delRuntime)}`, { method: "DELETE" }); loadInstalled(); }
-    catch (e) { toast(e.message, true); }
-  }));
-  renderVersionOptions();  // refresh the "installed" markers in the version dropdown
-}
-
-// pick up runtimes installed or replaced outside the app without a restart
-$("#btnRefreshRuntimes").addEventListener("click", () => loadInstalled());
-window.addEventListener("focus", () => {
-  if ($("#view-settings")?.classList.contains("active")) loadInstalled();
-});
 
 // ------------------------------------------------------------ models
 
@@ -753,37 +590,15 @@ $("#hfSearchResults").addEventListener("scroll", () => {
 // ------------------------------------------------------------ setup guide
 
 function renderSetup() {
-  const okRuntimes = state.installed.filter(r => r.exe_ok);
-  const hasRuntime = okRuntimes.length > 0 && okRuntimes.some(r => r.id === state.cfg.selected_runtime);
   const hasModels = state.models.length > 0;
-  const need = !hasRuntime || !hasModels;
-  $("#setupCard").classList.toggle("hidden", !need);
-  if (!need) return;
-  const rt = $("#stRuntime");
-  rt.className = "step " + (hasRuntime ? "ok" : "ng");
-  rt.textContent = hasRuntime
-    ? t("setup.runtime_ok", { label: (okRuntimes.find(r => r.id === state.cfg.selected_runtime) || {}).label || "" })
-    : t("setup.runtime_missing");
+  $("#setupCard").classList.toggle("hidden", hasModels);
+  if (hasModels) return;
   const mo = $("#stModel");
-  mo.className = "step " + (hasModels ? "ok" : "ng");
-  mo.textContent = hasModels
-    ? t("setup.models_count", { n: state.models.length }) : t("setup.models_missing");
-  $("#btnQuickInstall").classList.toggle("hidden", hasRuntime);
-  $("#btnGoSettings").classList.toggle("hidden", hasRuntime);
-  $("#btnGoModels").classList.toggle("hidden", hasModels);
+  mo.className = "step ng";
+  mo.textContent = t("setup.models_missing");
+  $("#btnGoModels").classList.toggle("hidden", false);
 }
 
-$("#btnQuickInstall").addEventListener("click", async () => {
-  const b = $("#btnQuickInstall");
-  b.disabled = true;
-  try {
-    const r = await api("/api/ovms/install_latest", { method: "POST", body: { channel: "stable" } });
-    toast(t("settings.install_started_tasks", { label: r.label }));
-    loadTasks();
-  } catch (e) { toast(e.message, true); }
-  b.disabled = false;
-});
-$("#btnGoSettings").addEventListener("click", () => showView("settings"));
 $("#btnGoModels").addEventListener("click", () => showView("models"));
 
 // ------------------------------------------------------------ model load / unload
@@ -850,7 +665,7 @@ $("#btnRefreshDevices")?.addEventListener("click", async () => {
   const btn = $("#btnRefreshDevices");
   btn.disabled = true;
   try {
-    const r = await api("/api/ovms/devices?refresh=1");
+    const r = await api("/api/devices?refresh=1");
     if (Array.isArray(r.devices) && r.devices.length) {
       state.devices = r.devices;
       fillDeviceOptions(r.devices, $("#ldDevice").value);
@@ -869,7 +684,7 @@ $("#btnRefreshDevices")?.addEventListener("click", async () => {
 // Keeps state.devices warm (fallback list for the load dialog, NPU detection).
 async function refreshDevices() {
   try {
-    const r = await api("/api/ovms/devices");
+    const r = await api("/api/devices");
     if (Array.isArray(r.devices) && r.devices.length) state.devices = r.devices;
   } catch { /* keep the last known list */ }
 }
@@ -892,24 +707,7 @@ function applyLoadWarnings(opts) {
   refreshLlmOptionVisibility();
 }
 
-$("#btnConvertTokenizer")?.addEventListener("click", async () => {
-  const model = $("#loadOverlay").dataset.model;
-  if (!model) return;
-  if (state._tokenizerTask) { toast(t("load.convert_started")); return; }
-  const btn = $("#btnConvertTokenizer");
-  btn.disabled = true;
-  try {
-    const r = await api(`/api/models/${encodeURIComponent(model)}/convert_tokenizer`, { method: "POST" });
-    state._tokenizerTask = { id: r.task_id, model };
-    $("#ldConvertStatus").classList.remove("hidden");
-    $("#ldConvertMsg").textContent = t("load.convert_running");
-    toast(t("load.convert_started"));
-    loadTasks();
-  } catch (e) {
-    btn.disabled = false;
-    toast(e.message, true);
-  }
-});
+
 
 async function openLoadDialog(name) {
   const model = (name || $("#selModel").value || "").trim();
@@ -929,7 +727,6 @@ async function openLoadDialog(name) {
   applyLoadWarnings(opts);
   const tok = state._tokenizerTask;
   const busy = !!(tok && tok.model === model);
-  $("#btnConvertTokenizer").disabled = busy;
   $("#ldConvertStatus").classList.toggle("hidden", !busy);
   if (busy) $("#ldConvertMsg").textContent = t("load.convert_running");
   refreshLlmOptionVisibility();
@@ -941,7 +738,7 @@ async function openLoadDialog(name) {
   if (!hasPreset) applyRecommendation(model, true);
   // Never block the dialog on the OpenVINO device probe. Force a re-detect so a
   // driver installed after the first probe (e.g. the Intel NPU driver) shows up.
-  api("/api/ovms/devices?refresh=1").then(r => {
+  api("/api/devices?refresh=1").then(r => {
     if (!Array.isArray(r.devices) || !r.devices.length) return;
     state.devices = r.devices;
     const overlay = $("#loadOverlay");
@@ -1044,23 +841,12 @@ async function loadStatus() {
   $("#selModel").disabled = !!st.running;
   // details (model/mode/device/PID) live in the badge tooltip to keep the header simple
   badge.title = st.running
-    ? `${st.model} / ${st.mode} / ${st.device} / PID ${st.pid}${st.ready ? "" : t("chat.starting")}`
+    ? `${st.model} / ${st.mode} / ${st.device}${st.ready ? "" : t("chat.starting")}`
     : "";
   renderModelSelect();
   renderPlayNote();
   renderModeUI();
-  // notify when OVMS terminated unexpectedly (exit code surfaced by backend)
-  if (!st.running && st.exit_code != null) {
-    if (state._exitSeen === undefined) {
-      state._exitSeen = st.exit_code;  // don't nag about old crashes on first load
-    } else if (state._exitSeen !== st.exit_code) {
-      state._exitSeen = st.exit_code;
-      if (st.exit_code !== 0 && st.exit_code !== null) {
-        toast(t("status.ovms_exited_toast", { code: st.exit_code }), true);
-        if ($("#tab-logs")) loadLogs();
-      }
-    }
-  }
+
 }
 
 function renderPlayNote() {
@@ -1312,6 +1098,14 @@ async function copyLogs() {
 }
 $("#btnLogsCopy")?.addEventListener("click", copyLogs);
 
+async function copyDiagnostics() {
+  try {
+    const d = await api("/api/diagnostics");
+    await copyText(JSON.stringify(d, null, 2), t("settings.diagnostics_copied"));
+  } catch (e) { toast(e.message, true); }
+}
+$("#btnDiagCopy")?.addEventListener("click", copyDiagnostics);
+
 // ------------------------------------------------------------ tasks panel
 
 const _doneHandled = new Set();
@@ -1413,7 +1207,6 @@ async function loadTasks() {
     if (!task) {
       state._tokenizerTask = null;
       $("#ldConvertStatus").classList.add("hidden");
-      $("#btnConvertTokenizer").disabled = false;
     } else if (task.status === "running") {
       if (dialogOpen && $("#loadOverlay").dataset.model === tok.model) {
         $("#ldConvertMsg").textContent = task.message || "";
@@ -1421,7 +1214,6 @@ async function loadTasks() {
     } else {
       state._tokenizerTask = null;
       $("#ldConvertStatus").classList.add("hidden");
-      $("#btnConvertTokenizer").disabled = false;
       if (task.status === "error") toast(t("task.error", { msg: task.error }), true);
       if (task.status === "done") toast(t("load.convert_done"));
       if (dialogOpen && $("#loadOverlay").dataset.model === tok.model) {
@@ -1430,19 +1222,17 @@ async function loadTasks() {
       }
     }
   }
-  let needModels = false, needInstalled = false;
+  let needModels = false;
   for (const task of state.tasks) {
     if ((task.status !== "done" && task.status !== "cancelled") || _doneHandled.has(task.id)) continue;
     _doneHandled.add(task.id);
     if (task.kind === "model") needModels = true;
-    if (task.kind === "ovms") needInstalled = true;
   }
   if (needModels) {
     loadModels().then(() => {  // grey out buttons for freshly downloaded models
       if ((state.hfSearch || []).length) renderSearchResults();
     });
   }
-  if (needInstalled) loadInstalled();
 }
 
 // ------------------------------------------------------------ composer attachments
@@ -2587,7 +2377,7 @@ let _booted = false;
 async function boot() {
   try {
     await loadConfig();
-    await Promise.all([loadModels(), loadInstalled(), loadStatus(), loadChatList(), refreshDevices()]);
+    await Promise.all([loadModels(), loadStatus(), loadChatList(), refreshDevices()]);
     if (state.cfg.update_check_enabled !== false) loadUpdate(false);
     if (!state.chat) {
       if (state.chats.length) await openChat(state.chats[0].id); else renderChat();
