@@ -141,6 +141,18 @@ def test_graph_cache_default_toggle_and_migration():
     assert load_config()["graph_cache"] is False
 
 
+def test_unknown_config_keys_are_dropped():
+    # pre-GenAI installs wrote OVMS-era keys; they must not leak into the
+    # live config (ovms_api_key would otherwise surface unmasked)
+    CONFIG_PATH.write_text(
+        '{"ovms_api_key": "secret", "selected_runtime": "r1", "ui_port": 9999}',
+        encoding="utf-8")
+    cfg = load_config()
+    assert "ovms_api_key" not in cfg and "selected_runtime" not in cfg
+    assert cfg["ui_port"] == 9999  # known keys still apply
+    reset_config()
+
+
 def test_errors_are_localized():
     body = {"model": "m", "mode": "bogus"}
     r = client.post("/api/model/load", json=body, headers={"Accept-Language": "en"})

@@ -116,7 +116,9 @@ def load_config() -> dict:
                 # default repository before the LocArc rename; update checks go
                 # through the current name from now on
                 raw["update_repo"] = "Asahi-Prv/locarc"
-            cfg.update(raw)
+            # drop keys from older versions (e.g. OVMS-era selected_runtime /
+            # ovms_api_key): unknown keys must not leak into the live config
+            cfg.update({k: v for k, v in raw.items() if k in DEFAULTS})
         except Exception:
             pass
     with _config_lock:

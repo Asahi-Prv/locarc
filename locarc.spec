@@ -10,23 +10,28 @@ as-is. Paths in ``datas`` are resolved relative to this spec file, so the spec
 must stay in the repository root.
 """
 
+from PyInstaller.utils.hooks import collect_all
+
+# Inference runs in-process through OpenVINO GenAI, so the runtime (core,
+# GenAI and tokenizers, incl. their native plugin DLLs) ships with the app.
+_ov_bins, _ov_datas, _ov_hidden = collect_all("openvino")
+_genai_bins, _genai_datas, _genai_hidden = collect_all("openvino_genai")
+_tok_bins, _tok_datas, _tok_hidden = collect_all("openvino_tokenizers")
+
 a = Analysis(
     ["locarc.py"],
     pathex=[],
-    binaries=[],
-    datas=[("app/static", "app/static"), ("app/linux_window.py", "app/linux_window.py")],
-    hiddenimports=[],
+    binaries=_ov_bins + _genai_bins + _tok_bins,
+    datas=[("app/static", "app/static"), ("app/linux_window.py", "app/linux_window.py")]
+    + _ov_datas + _genai_datas + _tok_datas,
+    hiddenimports=_ov_hidden + _genai_hidden + _tok_hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # Heavy ML packages are only used by the on-demand tokenizer converter, which
-    # installs them into the OVMS runtime (not into the app). Never bundle them.
+    # Training/serving stacks the app never imports; keep them out to stay lean.
     excludes=[
-        "openvino",
-        "openvino_tokenizers",
         "transformers",
         "tokenizers",
-        "numpy",
         "scipy",
         "pandas",
         "sklearn",

@@ -7,6 +7,8 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 
 ## [Unreleased]
 
+## [26.12.0] - 2026-12-14
+
 ### Added
 
 - Experimental in-process **OpenVINO GenAI engine** (Settings → 推論エンジン →
@@ -28,6 +30,11 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
   block state from the rendered prompt (templates that auto-open the block),
   streams reasoning as OpenAI `reasoning_content` deltas the UI already
   renders, and honors `suppress_thinking` by dropping it instead.
+- Chat shell polish: navigation moved to the top of the sidebar with a
+  separate history section (plain titles, no model subtitles), avatars
+  replaced by right-aligned user bubbles, and the composer is now a
+  single-row pill with attach, icon-only params, a Thinking toggle and
+  a circular send button.
 
 ### Removed
 
@@ -42,7 +49,12 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
   (GenAI `Text2ImagePipeline` support may return later). The
   `inference_engine` setting and the `selected_runtime` / `keep_runtimes` /
   `ovms_api_key` config keys are removed; existing downloaded models in
-  `data/models` are reused as-is.
+  `data/models` are reused as-is. Upgrading from older installs: chats, models, stats
+  and per-model presets carry over as-is; obsolete config keys
+  (`selected_runtime`, `keep_runtimes`, `ovms_api_key`) are dropped on
+  load; the old `data/runtimes` folder (several GB of OVMS builds) is
+  unused and can be deleted, and `graph.pbtxt` files OVMS left in model
+  folders are harmless.
 
 ### Fixed
 
@@ -765,7 +777,7 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 - One-click Windows build (PyInstaller spec) with CI lint/tests, executable smoke test, and
   automatic GitHub releases.
 
-[Unreleased]: https://github.com/Asahi-Prv/locarc/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/Asahi-Prv/locarc/compare/v26.12.0...HEAD
 [2.0.1]: https://github.com/Asahi-Prv/locarc/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Asahi-Prv/locarc/compare/v1.14.2...v2.0.0
 [1.12.2]: https://github.com/Asahi-Prv/i-AI-Studio/compare/v1.12.1...v1.12.2
