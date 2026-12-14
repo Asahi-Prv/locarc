@@ -1119,7 +1119,7 @@ function createTaskEl(task) {
       <span class="t-msg"></span>
       <button class="btn small hidden" data-cancel>${esc(t("task.cancel"))}</button>
     </div>
-    <div class="progress"><div style="width:0%"></div></div>`;
+    <div class="progress"><div style="transform:scaleX(0)"></div></div>`;
   const refs = {
     el,
     title: el.querySelector(".t-title"),
@@ -1150,8 +1150,8 @@ function updateTaskEl(refs, task) {
   if (refs.msg.textContent !== msg) refs.msg.textContent = msg;
   const barClass = indeterminate ? "progress indeterminate" : "progress";
   if (refs.bar.className !== barClass) refs.bar.className = barClass;
-  const width = indeterminate ? "30%" : (pct == null ? "0%" : pct + "%");
-  if (refs.fill.style.width !== width) refs.fill.style.width = width;  // animates via CSS transition
+  const tf = indeterminate ? "" : `scaleX(${pct == null ? 0 : pct / 100})`;
+  if (refs.fill.style.transform !== tf) refs.fill.style.transform = tf;  // animates via CSS transition
   refs.cancel.classList.toggle("hidden", task.status !== "running");
   refs.cancel.disabled = false;
 }
@@ -1507,7 +1507,7 @@ function renderChatList(selectId = null) {
   el.innerHTML = state.chats.map(c => `
     <div class="sess ${c.id === cur ? "active" : ""} ${c.id === genId ? "gen" : ""}" data-chat="${esc(c.id)}" title="${esc(c.title)}">
       ${c.id === genId ? `<span class="gen" title="${esc(t("chat.generating"))}"></span>` : ""}
-      <span class="t">${esc(c.title)}${c.model ? `<span class="m">${esc(c.model)}</span>` : ""}</span>
+      <span class="t">${esc(c.title)}</span>
       <button class="x" data-del-chat="${esc(c.id)}" title="${esc(t("common.delete"))}">×</button>
     </div>`).join("");
   $$("[data-chat]", el).forEach(s => s.addEventListener("click", async e => {
@@ -1710,8 +1710,7 @@ function msgActions(role, text, el, index) {
 function msgEl(role, text, think, stats, index, attachments) {
   const el = document.createElement("div");
   el.className = "msg " + role;
-  el.innerHTML = `<div class="who">${role === "user" ? "U" : "AI"}</div>
-    <div class="body"><div class="txt"></div><div class="meta muted small"></div></div>`;
+  el.innerHTML = `<div class="body"><div class="txt"></div><div class="meta muted small"></div></div>`;
   const body = el.querySelector(".body");
   const txt = el.querySelector(".txt");
   const meta = el.querySelector(".meta");
@@ -1896,6 +1895,7 @@ function applyParamsToUI(p) {
   }
   $("#pSystem").value = merged.system_prompt || "";
   $("#pSuppressThink").checked = !!merged.suppress_thinking;
+  syncThinkToggle();
   let tplValues = {};
   try { tplValues = JSON.parse(merged.template_kwargs || "{}") || {}; } catch { /* keep {} */ }
   renderTemplateFields(tplValues && typeof tplValues === "object" ? tplValues : {});
@@ -1951,7 +1951,7 @@ for (const [k, [inp, lab, num]] of Object.entries(PARAM_INPUTS)) {
   });
 }
 $("#pSystem")?.addEventListener("input", scheduleParamsAutosave);
-$("#pSuppressThink")?.addEventListener("change", scheduleParamsAutosave);
+$("#pSuppressThink")?.addEventListener("change", () => { syncThinkToggle(); scheduleParamsAutosave(); });
 $("#btnParams").addEventListener("click", () => {
   const collapsed = $("#view-chat").classList.toggle("params-collapsed");
   localStorage.setItem("paramsCollapsed", collapsed ? "1" : "0");
@@ -1962,6 +1962,29 @@ $("#btnParamsReset").addEventListener("click", () => {
 });
 // Start with the parameters panel collapsed for a cleaner chat; the choice sticks.
 if (localStorage.getItem("paramsCollapsed") !== "0") $("#view-chat")?.classList.add("params-collapsed");
+
+function syncThinkToggle() {
+  const btn = $("#btnThink"), cb = $("#pSuppressThink");
+  if (!btn || !cb) return;
+  btn.setAttribute("aria-pressed", String(!cb.checked));  // pressed = thinking shown
+}
+$("#btnThink")?.addEventListener("click", () => {
+  const cb = $("#pSuppressThink");
+  if (!cb) return;
+  cb.checked = !cb.checked;
+  syncThinkToggle();
+  scheduleParamsAutosave();
+});
+
+// composer textarea: grow with content (capped at 30vh like the old fixed rows)
+const _pgInput = $("#pgInput");
+function autoGrowInput() {
+  if (!_pgInput) return;
+  _pgInput.style.height = "auto";
+  _pgInput.style.height = Math.min(_pgInput.scrollHeight, window.innerHeight * 0.3) + "px";
+}
+_pgInput?.addEventListener("input", autoGrowInput);
+_pgInput?.addEventListener("focus", autoGrowInput);
 
 // ------------------------------------------------------------ send / stream
 
@@ -2129,8 +2152,7 @@ async function streamAssistantReply(chat) {
   const col = log.querySelector(".chatcol") || log;
   const aEl = document.createElement("div");
   aEl.className = "msg assistant";
-  aEl.innerHTML = `<div class="who">AI</div>
-    <div class="body"><div class="think hidden"></div><div class="txt"></div><div class="meta muted small"></div></div>`;
+  aEl.innerHTML = `<div class="body"><div class="think hidden"></div><div class="txt"></div><div class="meta muted small"></div></div>`;
   col.appendChild(aEl);
   const txtEl = aEl.querySelector(".txt");
   const thinkEl = aEl.querySelector(".think");

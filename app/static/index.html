@@ -20,29 +20,32 @@
 <div id="layout">
   <nav id="side">
     <div class="brand" data-i18n="app.name">LocArc</div>
-    <button id="btnNewChat" class="btn primary">
+    <button id="btnNewChat" class="btn">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
       <span data-i18n="nav.new_chat">新規チャット</span>
     </button>
-    <div class="sess-actions">
+    <div class="sideNav">
+      <button class="tabbtn active" data-view="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg><span data-i18n="nav.chat">チャット</span></button>
+      <button class="tabbtn" data-view="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h4v4H4V4zm6 0h4v4h-4V4zm6 0h4v4h-4V4zM4 10h4v4H4v-4zm6 0h4v4h-4v-4zm6 0h4v4h-4v-4zM4 16h4v4H4v-4zm6 0h4v4h-4v-4zm6 0h4v4h-4v-4z"/></svg><span data-i18n="nav.models">モデル管理</span></button>
+      <button class="tabbtn" data-view="stats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8V5zm5.6 8H19v6h-2.8v-6z"/></svg><span data-i18n="nav.stats">利用統計</span></button>
+      <button class="tabbtn" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg><span data-i18n="nav.settings">設定</span><span id="settingsDot" class="dot hidden"></span></button>
+    </div>
+    <div class="sess-head">
+      <span class="sess-label" data-i18n="nav.history">履歴</span>
+      <div class="sess-actions">
       <button id="btnChatsExport" class="btn small ghost" data-i18n="chat.export" data-i18n-title="chat.export_title">書き出し</button>
       <button id="btnChatsImport" class="btn small ghost" data-i18n="chat.import" data-i18n-title="chat.import_title">取り込み</button>
       <button id="btnChatsReset" class="btn small ghost" data-i18n="chat.reset" data-i18n-title="chat.reset_title">全削除</button>
+      </div>
     </div>
     <input id="chatsImportFile" type="file" accept=".json,application/json" class="hidden">
     <div id="chatSessions" class="sessions"></div>
-    <div class="sidebottom">
-      <button class="tabbtn active" data-view="chat" data-i18n="nav.chat">チャット</button>
-      <button class="tabbtn" data-view="models" data-i18n="nav.models">モデル管理</button>
-      <button class="tabbtn" data-view="stats" data-i18n="nav.stats">利用統計</button>
-      <button class="tabbtn" data-view="settings"><span data-i18n="nav.settings">設定</span><span id="settingsDot" class="dot hidden"></span></button>
-      <div class="sidefoot">
-        <button id="btnTheme" class="btn small ghost" data-i18n-title="nav.theme_title">
-          <svg viewBox="0 0 24 24" aria-hidden="true"></svg>
-          <span id="themeLabel"></span>
-        </button>
-        <button id="btnLang" class="btn small ghost" data-i18n-title="nav.switch_lang">English</button>
-      </div>
+    <div class="sidefoot">
+      <button id="btnTheme" class="btn small ghost" data-i18n-title="nav.theme_title">
+        <svg viewBox="0 0 24 24" aria-hidden="true"></svg>
+        <span id="themeLabel"></span>
+      </button>
+      <button id="btnLang" class="btn small ghost" data-i18n-title="nav.switch_lang">English</button>
     </div>
   </nav>
 
@@ -58,7 +61,7 @@
       <div id="chatHeader">
         <select id="selModel"></select>
         <button id="btnLoad" class="btn primary" data-i18n="chat.load">ロード</button>
-        <button id="btnUnload" class="btn danger hidden" data-i18n="chat.unload">アンロード</button>
+        <button id="btnUnload" class="btn small ghost hidden" data-i18n="chat.unload">アンロード</button>
         <span id="loadBadge" class="badge off" data-i18n="status.not_loaded">未ロード</span>
         <button id="btnTitleGen" class="btn small ghost icon" data-i18n-title="chat.title_generate" title="タイトルを生成">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
@@ -98,18 +101,20 @@
       <div id="composerWrap">
         <div id="composer">
           <div id="attachRow" class="hidden"></div>
-          <button id="btnParams" class="btn small" data-i18n-title="chat.params_toggle" title="生成パラメータの表示/非表示">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v2H4zM18 6h2v2h-2zM4 16h2v2H4zM10 16h10v2H10z"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
-            <span data-i18n="chat.params_button">パラメータ</span>
-          </button>
-          <button id="btnAttach" class="btn small icon" data-i18n-title="chat.attach_title" title="テキストファイルや画像を添付（画像はマルチモーダルLLMで利用できます）">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6v11.5a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6H9v9.5a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v12.5a6 6 0 0 0 12 0V6z"/></svg>
+          <button id="btnAttach" class="btn small icon" data-i18n-title="chat.attach_title" title="chat.attach_title">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
           </button>
           <input id="composerFile" type="file" multiple class="hidden"
                  accept="text/*,.txt,.md,.markdown,.csv,.tsv,.log,.json,.yaml,.yml,.xml,.html,.htm,.css,.js,.mjs,.ts,.tsx,.jsx,.py,.rb,.php,.java,.kt,.c,.h,.cc,.cpp,.hpp,.cs,.go,.rs,.swift,.m,.sql,.sh,.bash,.bat,.cmd,.ps1,.ini,.cfg,.conf,.toml,.env,.diff,.patch,image/*">
-          <textarea id="pgInput" rows="2" data-i18n-placeholder="chat.input_placeholder" placeholder="メッセージを入力（Enterで送信 / Shift+Enterで改行）"></textarea>
+          <textarea id="pgInput" rows="1" data-i18n-placeholder="chat.input_placeholder" placeholder="メッセージを入力"></textarea>
+          <button id="btnParams" class="btn small icon" data-i18n-title="chat.params_toggle" title="生成パラメータの表示/非表示">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v2H4zM18 6h2v2h-2zM4 16h2v2H4zM10 16h10v2H10z"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+          </button>
+          <button id="btnThink" class="btn small" aria-pressed="true" data-i18n-title="chat.think_toggle_title" title="思考の表示を切り替え">
+            <span data-i18n="chat.thinking">思考</span>
+          </button>
           <button id="btnSend" class="btn primary icon" data-i18n-title="chat.send" title="送信">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.6l17.8-8.6L3.4 3.4l.1 6.6L15 12 3.5 14z"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.59 5.58L20 12l-8-8-8 8z"/></svg>
           </button>
           <button id="btnAbort" class="btn danger hidden" data-i18n="chat.stop">停止</button>
         </div>
