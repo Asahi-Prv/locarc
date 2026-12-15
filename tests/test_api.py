@@ -789,7 +789,8 @@ def test_load_options_uses_cached_devices(monkeypatch):
     monkeypatch.setattr(gemod, "list_devices",
                         lambda: [{"id": "CPU", "name": "x"}, {"id": "NPU", "name": "y"}])
     r = client.get("/api/model/load_options?model=anything")
-    assert r.status_code == 200 and r.json()["devices"] == ["CPU", "NPU"]
+    assert r.status_code == 200 and r.json()["devices"] == [
+        {"id": "CPU", "name": "x"}, {"id": "NPU", "name": "y"}]
     reset_config()
 
 
@@ -799,7 +800,8 @@ def test_devices_endpoint(monkeypatch):
     monkeypatch.setattr(gemod, "list_devices",
                         lambda: [{"id": "CPU", "name": "x"}, {"id": "NPU", "name": "y"}])
     r = client.get("/api/devices")
-    assert r.status_code == 200 and r.json()["devices"] == ["CPU", "NPU"]
+    assert r.status_code == 200 and r.json()["devices"] == [
+        {"id": "CPU", "name": "x"}, {"id": "NPU", "name": "y"}]
 
     def boom():
         raise RuntimeError("probe failed")

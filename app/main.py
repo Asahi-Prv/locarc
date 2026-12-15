@@ -143,7 +143,7 @@ def api_update_run(body: dict, request: Request):
 def api_devices():
     """Devices visible to the bundled OpenVINO runtime (CPU/GPU/NPU)."""
     try:
-        return {"devices": [d["id"] for d in genai_mod.list_devices()]}
+        return {"devices": genai_mod.list_devices()}
     except Exception:
         return {"devices": None}
 
@@ -275,7 +275,7 @@ def api_load_options(model: str):
     cfg = load_config()
     p = get_preset(model)
     try:
-        devices = [d["id"] for d in genai_mod.list_devices()]
+        devices = genai_mod.list_devices()
     except Exception:
         devices = None
     warnings: list[str] = []

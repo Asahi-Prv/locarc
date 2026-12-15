@@ -654,10 +654,14 @@ $("#ldDevice").addEventListener("change", refreshLlmOptionVisibility);
 
 function fillDeviceOptions(devices, preferred) {
   const sel = $("#ldDevice");
-  sel.innerHTML = ["AUTO", ...devices]
-    .map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+  const items = devices.map(d => (typeof d === "string" ? { id: d } : d));
+  sel.innerHTML = ["AUTO", ...items].map(d => {
+    const id = typeof d === "string" ? d : d.id;
+    const label = (typeof d === "object" && d.name) ? `${id} — ${d.name}` : id;
+    return `<option value="${esc(id)}">${esc(label)}</option>`;
+  }).join("");
   const wanted = String(preferred || "").toUpperCase();
-  sel.value = (wanted === "AUTO" || devices.includes(wanted)) ? wanted : "AUTO";
+  sel.value = (wanted === "AUTO" || items.some(d => d.id === wanted)) ? wanted : "AUTO";
 }
 
 // Force a re-detect: cached lists go stale when a GPU/NPU driver is installed later.
@@ -670,7 +674,7 @@ $("#btnRefreshDevices")?.addEventListener("click", async () => {
       state.devices = r.devices;
       fillDeviceOptions(r.devices, $("#ldDevice").value);
       refreshLlmOptionVisibility();
-      toast(t("load.devices_refreshed", { list: r.devices.join(", ") }));
+      toast(t("load.devices_refreshed", { list: r.devices.map(d => (typeof d === "string" ? d : d.id)).join(", ") }));
     } else {
       toast(t("load.devices_failed"), true);
     }
