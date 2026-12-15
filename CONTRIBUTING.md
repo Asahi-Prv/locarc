@@ -73,7 +73,7 @@ Rules:
 - Backend tests live in `tests/test_api.py` and run with `pytest -q`.
 - Do not call the network from tests; monkeypatch module functions (see the search endpoint test).
 - For UI changes, verify both languages (`#btnLang` in the sidebar) and at least one narrow window size.
-- Manual smoke test: runtime install → model download → load → chat.
+- Manual smoke test: model download → load → chat (and image generation for diffusion models).
 
 ## Pull requests
 
@@ -91,10 +91,10 @@ Rules:
 ## Issue guidelines
 
 - Search existing issues first, then use the bug report or feature request form.
-- Bug reports should include the app version/commit, OS, how you run the app, OVMS runtime
-  version, model, device, and redacted logs (**Settings → Logs**).
-- Problems with OVMS itself belong upstream:
-  <https://github.com/openvinotoolkit/model_server/issues>.
+- Bug reports should include the app version/commit, OS, how you run the app, model, device,
+  and the **Settings → Logs → Diagnostics** JSON.
+- Problems with OpenVINO/GenAI itself belong upstream:
+  <https://github.com/openvinotoolkit/openvino.genai/issues>.
 
 ## Release process (maintainers)
 

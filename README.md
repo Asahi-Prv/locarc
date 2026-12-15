@@ -10,16 +10,17 @@
 > sponsored by Intel Corporation**. "Intel" and "OpenVINO" are trademarks of Intel Corporation,
 > used here only to describe compatibility. This is not an official Intel product.
 
-**LocArc** is a local-first desktop studio for
-[OpenVINO Model Server (OVMS)](https://github.com/openvinotoolkit/model_server).
-It manages the whole lifecycle in a native WebView2 window:
+**LocArc** is a local-first desktop studio for running OpenVINO IR models in-process through
+[OpenVINO GenAI](https://github.com/openvinotoolkit/openvino.genai) — no separate server process
+and no runtime installation; downloading, loading, chatting and image generation all happen
+inside the app's native WebView2 window:
 
 > [!NOTE]
 > **LocArc** was previously called **Intel AI Studio**. Compatibility with pre-rename installs
 > has ended; see [Upgrading from Intel AI Studio](#upgrading-from-intel-ai-studio).
 
-- **Install OVMS runtimes** – stable (GitHub releases) or weekly builds, `python_on` packages only,
-  with SHA-256 verification when available.
+- **In-process inference** – models run inside the app through OpenVINO GenAI (bundled
+  OpenVINO runtime); there is no OVMS-style runtime to install or update separately.
 - **Download models** – from Hugging Face (public or gated with a token) or any direct URL
   (zip/tar auto-extract); downloads can be cancelled from the task panel.
 - **Search models** – search Hugging Face for **OpenVINO IR** models only. The `openvino` tag and
@@ -40,14 +41,15 @@ It manages the whole lifecycle in a native WebView2 window:
   (translation models are the common case) get an automatic parameter section — the names come
   from the model's own template, nothing model-specific is hardcoded (see
   [Chat template parameters](#chat-template-parameters)).
-- **Generate images** – for `image_generation` models.
-- **Usage statistics** – a Statistics tab records every run locally (model, device, OVMS
-  runtime, prompt/completion tokens, TTFT, tok/s, success rate) with per-model breakdowns and
-  a daily chart. Token counts are exact when the server reports usage and marked approximate
-  otherwise. Stored under `data/stats/`; nothing is ever sent over the network, and recording
-  can be switched off in the tab.
-- **Serve an API** – OVMS itself exposes OpenAI-compatible REST and gRPC endpoints; the UI can
-  manage an optional Bearer API key for external clients.
+- **Generate images** – diffusion models (SDXL-class IR exports) generate 512×512 images
+  in-process; see [Image generation](#image-generation).
+- **Usage statistics** – a Statistics tab records every run locally (model, device, completion
+  tokens, TTFT, tok/s, success rate; image runs record total time) with per-model breakdowns
+  and a daily chart. Stored under `data/stats/`; nothing is ever sent over the network, and
+  recording can be switched off in the tab.
+- **Local API endpoints** – the UI port also serves OpenAI-shaped `/proxy/v3/chat/completions`
+  and `/proxy/v3/images/generations` in-process; there is no separate model server anymore
+  (see [Using the model API from other apps](#using-the-model-api-from-other-apps)).
 - **Self-update** – packaged builds check GitHub Releases at startup (at most once a day) and can
   update themselves in one click: download, SHA-256 verification, automatic replacement and
   restart, keeping your models and chats.
@@ -56,7 +58,7 @@ It manages the whole lifecycle in a native WebView2 window:
 ## Install
 
 Every [release](https://github.com/Asahi-Prv/locarc/releases) publishes Windows and Linux
-builds. Each bundles its own Python runtime and stores data (runtimes, models, chats, settings) in a
+builds. Each bundles Python with the OpenVINO GenAI runtime and stores data (models, chats, settings) in a
 `data` folder next to the executable (the Linux `.deb` keeps it in `~/.local/share/locarc/data`).
 
 ### Windows
@@ -79,12 +81,10 @@ may show a SmartScreen warning because the binaries are unsigned (*More info →
 The portable `install.sh` copies the app into `~/.local/share/locarc`, adds a `locarc`
 command in `~/.local/bin`, and registers a `.desktop` entry. `./uninstall.sh` removes the app but
 keeps your `data`; add `--purge` to delete the data too. The `.deb` and the portable install share
-the same data folder, so switching between them keeps your runtimes, models and chats.
+the same data folder, so switching between them keeps your models and chats.
 
 The Linux build is compiled against Ubuntu 22.04 (glibc 2.35), so the same `.deb`/tarball runs
-on 22.04, 24.04 and 26.04. The OVMS runtime is selected for the host: `ubuntu22` on 22.04,
-`ubuntu24` on 24.04, and the `ubuntu26` build on 26.04 when the channel publishes one (RHEL 9
-hosts use the `redhat` build). For a native window install WebKitGTK with:
+on 22.04, 24.04 and 26.04. For a native window install WebKitGTK with:
 
 ```bash
 sudo apt install python3-gi gir1.2-webkit2-4.1
@@ -99,7 +99,7 @@ opens in your default browser instead, and everything keeps working.
 - Microsoft Edge WebView2 Runtime (bundled with Windows 11 and most Windows 10 systems).
 - On Linux, WebKitGTK (`python3-gi`, `gir1.2-webkit2-4.1`) for the native window (optional; falls back to the browser).
 - Python 3.12+ when running from source. The packaged executable bundles Python.
-- Disk space: ~1–2 GB per OVMS runtime plus the size of your models.
+- Disk space: room for your models (packaged builds bundle the OpenVINO runtime — nothing else to install).
 
 ## Quick start (source)
 
@@ -132,16 +132,17 @@ A desktop window opens automatically (the local server listens on `http://127.0.
 
 ## First steps
 
-1. **Install a runtime** — the *Getting started* card offers "Install the latest Stable".
-   Alternatively open **Settings → OpenVINO Model Server runtime**, pick Stable or Weekly,
-   fetch the version list, and install a build.
-2. **Download a model** — open the **Models** tab and enter a Hugging Face repo id, for example
-   `OpenVINO/Qwen3-8B-int4-ov`, or use a direct URL.
-3. **Load it** — choose a device and (if needed) a serve mode in the load dialog (recommended
-   values are pre-filled for a first load), then press *Load*. The UI waits until OVMS reports
-   the model as `AVAILABLE`.
-4. **Chat** — once loaded, type a message. The right sidebar holds per-chat generation parameters
+1. **Download a model** — open the **Models** tab and enter a Hugging Face repo id, for example
+   `OpenVINO/Qwen3-8B-int4-ov`, or use a direct URL. There is no runtime to install first:
+   inference runs in-process through the bundled OpenVINO GenAI runtime.
+2. **Load it** — choose a device and (if needed) load options in the load dialog (recommended
+   values are pre-filled for a first load), then press *Load*. The UI waits until the engine
+   reports the model ready.
+3. **Chat** — once loaded, type a message. The right sidebar holds per-chat generation parameters
    (temperature, top-p/k, max tokens, system prompt, thinking control).
+4. **Images (optional)** — load a diffusion model (for example
+   `OpenVINO/stable-diffusion-xl-base-1.0-int8-ov`) on GPU and use the image panel; see
+   [Image generation](#image-generation). Chat and image models cannot be loaded at the same time.
 
 ## Build a standalone executable
 
@@ -152,7 +153,7 @@ build.bat
 ```
 
 The result is `dist\LocArc\LocArc.exe`, a portable folder with the bundled
-Python runtime. Verify it before shipping:
+Python and OpenVINO GenAI runtime. Verify it before shipping:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
@@ -165,7 +166,7 @@ Linux:
 ```
 
 The result is `dist/LocArc/LocArc` (plus `install.sh`/`uninstall.sh`), a portable
-folder with the bundled Python runtime. Verify it with:
+folder with the bundled Python and OpenVINO GenAI runtime. Verify it with:
 
 ```bash
 scripts/smoke-test.sh dist/LocArc/LocArc
@@ -186,27 +187,26 @@ all artifacts to the GitHub release (see `.github/workflows/build.yml`).
 
 ## Image generation
 
-Models exported for OVMS's `image_generation` task — for example
-[`OpenVINO/stable-diffusion-v1-5-int8-ov`](https://huggingface.co/OpenVINO/stable-diffusion-v1-5-int8-ov) —
-can be searched, downloaded, loaded and used from the image panel. See the
-[OVMS image generation demo](https://docs.openvino.ai/2026/model-server/ovms_demos_image_generation.html)
-for background.
+Diffusion models exported to OpenVINO IR — for example
+[`OpenVINO/stable-diffusion-xl-base-1.0-int8-ov`](https://huggingface.co/OpenVINO/stable-diffusion-xl-base-1.0-int8-ov)
+(SDXL components in `text_encoder*/`, `unet/`, `vae/` subfolders) — can be searched, downloaded,
+loaded and used from the image panel through OpenVINO GenAI's `Text2ImagePipeline`.
 
-Some community repositories ship the pipeline without the converted tokenizer IR
-(`openvino_tokenizer.xml`). OVMS loads such a model but fails at generation time, so the load
-dialog warns you and offers **Convert tokenizer IR**. The first conversion installs `openvino`,
-`openvino-tokenizers`, and `transformers` into the selected OVMS runtime's bundled Python (needs
-network access, a few hundred MB, once per runtime) and then converts the tokenizer locally;
-later conversions reuse the installed tools. The warning covers every GenAI task
-(text generation, embeddings, rerank, speech, ...), not only image generation.
+Verified on an Arc B570 (10 GB): the SDXL int8 model loads in ~20 s and generates 512×512
+images in ~6 s. At 1024×1024 the same model does not finish within VRAM limits on 10 GB-class
+GPUs, so **512×512 is the practical size**; diffusion loads on NPU are rejected. Only one model
+can be loaded at a time — unload the chat model before loading a diffusion model (and vice versa).
+
+There is no tokenizer conversion step anymore: the engine reads the tokenizer from the model
+folder (converted IR files or the original Hugging Face tokenizer files) directly.
 
 ## Chat template parameters
 
 Some chat templates take extra parameters — translation models are the common case. The app
 introspects the model's template (`chat_template.jinja`, falling back to `tokenizer_config.json`)
 and adds an input for every parameter it references; built-ins provided by Transformers and the
-sidebar's own "suppress thinking" control are excluded. The values are forwarded to OVMS as
-`chat_template_kwargs`; text that parses as JSON (`true`/`false`, numbers, `[...]`, `{...}`) is
+sidebar's own "suppress thinking" control are excluded. The values are sent with each request
+as template parameters; text that parses as JSON (`true`/`false`, numbers, `[...]`, `{...}`) is
 sent as that JSON value. LocArc holds no per-model knowledge — the parameter names, values and
 formats come from the model itself.
 
@@ -219,31 +219,25 @@ translation models) work as long as the system prompt is left empty.
 
 ## Using the model API from other apps
 
-External applications should talk to OVMS directly (the UI only proxies `/proxy/*` to avoid CORS
-for its own pages):
+Inference runs inside the app, so there is no separate model server. For local integrations,
+the UI server itself exposes OpenAI-shaped endpoints on its own port (default 8810):
 
 | Interface | Endpoint |
 | --- | --- |
-| Chat completions (OpenAI-compatible) | `POST http://<host>:8000/v3/chat/completions` |
-| Embeddings | `POST http://<host>:8000/v3/embeddings` |
-| Rerank | `POST http://<host>:8000/v3/rerank` |
-| Speech / transcription | `POST http://<host>:8000/v3/audio/speech`, `/v3/audio/transcriptions` |
-| Classic IR/ONNX models | KServe / TFS API, e.g. `POST http://<host>:8000/v2/models/<name>/infer` |
-| gRPC | port `9000` |
+| Chat completions (streaming SSE) | `POST http://127.0.0.1:8810/proxy/v3/chat/completions` |
+| Image generation | `POST http://127.0.0.1:8810/proxy/v3/images/generations` |
 
-If you set an **OVMS API key** in Settings, clients must send
-`Authorization: Bearer <key>`.
+Load a model in the UI first (one model at a time; chat and image models are mutually
+exclusive). Request and response shapes are the OpenAI shapes the UI itself uses. There is no
+API key — being able to reach the port is the trust boundary.
 
 ## Remote API access
 
-The management UI always listens on `127.0.0.1` and is not exposed to the network. The model API
-(OVMS itself) can be exposed independently:
-
-1. **Settings → Advanced (OVMS)** — set the bind address to `0.0.0.0` and, strongly recommended,
-   an **OVMS API key**.
-2. External clients connect to `http://<host>:<REST port>/v3` with
-   `Authorization: Bearer <key>` (or gRPC on the gRPC port).
-3. Terminate TLS with a reverse proxy (Caddy, nginx, ...) when leaving localhost.
+The UI server (including the `/proxy/*` endpoints above) binds to `127.0.0.1` only and is not
+exposed to the network. There is no separate model API server or port to publish anymore.
+If you deliberately put the UI port behind a reverse proxy, treat it as trusted access:
+anyone who can reach it can use the loaded model and change settings. Terminate TLS at the
+proxy (Caddy, nginx, ...) when leaving localhost.
 
 ## Configuration and data
 
@@ -255,38 +249,39 @@ All state lives in one data directory:
 
 | Path | Contents |
 | --- | --- |
-| `config.json` | UI/OVMS settings, selection, secrets (HF token, OVMS API key) |
+| `config.json` | UI settings, selection, secrets (HF token) |
 | `load_presets.json` | Per-model load options |
 | `models/` | Downloaded models, one folder per model |
-| `runtimes/` | Installed OVMS runtimes |
 | `ov_cache/` | Compiled model cache for NPU/GPU etc. (can be turned off in Settings) |
 | `chats/` | Chat histories (JSON) |
 | `app.log` | Log file for windowed builds |
 
-> Secrets such as the Hugging Face token and the OVMS API key are stored **in plain text** in
+> The Hugging Face token is stored **in plain text** in
 > `config.json`. Protect the data directory accordingly.
 
 ## Security notes
 
-- The management UI is bound to `127.0.0.1`; only the OVMS model API can be exposed.
-- Runtime downloads are restricted to the official GitHub release / OpenVINO storage URLs, and
-  SHA-256 checksums are verified when published. Archive extraction rejects path-traversal entries.
-- The UI proxy injects the OVMS API key server-side so browsers never see it.
-- File operations (model/runtime deletion) are confined to the data directory.
+- The UI server (including the in-process `/proxy/*` endpoints) is bound to `127.0.0.1`; there is no separate model API port to expose.
+- Self-updates are verified against the release's SHA-256 checksums before being applied. Archive extraction (model downloads, updates) rejects path-traversal entries.
+- The Hugging Face token is stored in `config.json` and is only ever sent to Hugging Face by the backend; the config and diagnostics APIs return it masked, and browsers never see it.
+- File operations (model deletion) are confined to the data directory.
 
 ## Troubleshooting
 
-- **Model load fails** — open **Settings → Logs**. LLM memory problems are usually fixed by a
-  smaller KV cache, enabling `u8` KV precision, or a smaller context length (the *recommended
-  values* button in the load dialog fills in heuristics based on free RAM).
+- **Model load fails** — open **Settings → Logs** (or copy **Diagnostics** for a report-ready
+  bundle). LLM memory problems are usually fixed by a smaller KV cache, enabling `u8` KV
+  precision, or a smaller context length (the *recommended values* button in the load dialog
+  fills in heuristics based on free RAM). Some models also cannot compile on NPU (for example
+  hybrid-attention VLMs whose linear-attention layers exceed NPU on-chip memory) — load those
+  on GPU instead.
 - **`max_prompt_len` is ignored** — that option only applies to NPU; CPU/GPU reject it, so the UI
   omits it automatically.
+- **Image generation stalls at 1024×1024** — on 10 GB-class GPUs SDXL activations spill and the
+  job may never finish. Use 512×512 (verified ~6 s). Diffusion models cannot load on NPU.
 - **Build fails on OneDrive folders** — `build.bat` builds under `%TEMP%` and copies the result to
   `dist\` to avoid OneDrive sync file locks.
-- **Weekly channel shows an unexpected structure error** — the upstream file listing changed;
-  please open an issue.
 - **Filing a bug report** — paste the JSON from **Settings → Logs → Diagnostics** into the issue
-  (app/runtime versions, detected devices and the last load error, with secrets masked) to make
+  (app version, detected devices and the last load error, with secrets masked) to make
   triage much faster.
 
 ## Project structure
@@ -297,7 +292,7 @@ locarc.spec            PyInstaller build configuration (onedir, windowed)
 build.bat / build.sh   Build scripts (Windows / Linux)
 run.bat / run.sh      Development launchers (Windows / Linux)
 app/
-  main.py             FastAPI routes, GenAI proxy, static hosting
+  main.py             FastAPI routes, in-process GenAI endpoints, static hosting
   genai_engine.py     In-process OpenVINO GenAI engine (load / stream / cancel)
   models.py           Hugging Face / URL downloads and search, model library
   chats.py            Chat history persistence
@@ -337,7 +332,7 @@ update in one click:
    (`LocArc.exe` / `LocArc` and `_internal`), then restarts the app. The helper
    is PowerShell + robocopy on Windows and a POSIX `sh` script on Linux.
 
-Your `data` folder (runtimes, models, chats, settings) is never touched. The startup check can be
+Your `data` folder (models, chats, settings) is never touched. The startup check can be
 disabled in the same card. When running from source, use `git pull`; when installed from the
 Linux `.deb` (package-managed), Settings shows the download link instead of the update button —
 install the newer package to upgrade.
