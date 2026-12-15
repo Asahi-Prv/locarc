@@ -7,6 +7,13 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 
 ## [Unreleased]
 
+### Fixed
+
+- NPU loads are now probe-compiled in a throwaway child process first: an
+  NPU compiler abort (for example LFM3's vpux-compiler LLVM error, which
+  previously killed the whole app silently) now surfaces as a clean load
+  error with the compiler output attached.
+
 ## [26.12.1] - 2026-12-15
 
 ### Added

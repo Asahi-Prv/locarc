@@ -14,6 +14,8 @@ from __future__ import annotations
 import base64
 import io
 import queue
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -31,6 +33,8 @@ OV_CACHE_DIR = DATA_DIR / "ov_cache"   # compiled-model cache (same layout as th
 # (same reason OVMS grows a --max_prompt_len default of 1024).
 NPU_DEFAULT_MAX_PROMPT_LEN = 1024
 NPU_DEFAULT_MIN_RESPONSE_LEN = 128
+# Child-process compile probe for NPU loads (see Engine._probe_device_load).
+PROBE_TIMEOUT_SEC = 900
 
 # Model-kind rules, evaluated top down: the first row whose marker file exists
 # in the model directory wins. Adding a model family means adding a row here,
@@ -304,7 +308,7 @@ class Engine:
     # ------------------------------------------------------------------ load
 
     def load(self, model: str, device: str, llm_options: dict | None = None,
-             graph_cache: bool = True) -> None:
+             graph_cache: bool = True, _skip_probe: bool = False) -> None:
         """Compile a model in the background; poll :meth:`status` for readiness."""
         model_dir = MODELS_DIR / model
         if not model_dir.is_dir():
@@ -312,6 +316,8 @@ class Engine:
         rule = detect_kind(model_dir)
         if rule["kind"] == "diffusion" and device.upper().startswith("NPU"):
             raise RuntimeError("image generation is not supported on NPU; use GPU or CPU")
+        if device.upper().startswith("NPU") and not _skip_probe:
+            self._probe_device_load(model, device)
         opts = dict(llm_options or {})
         with self._lock:
             if self._load_state == "loading":
@@ -324,6 +330,34 @@ class Engine:
                           "runtime_id": "genai", "llm_options": opts, "kind": rule["kind"]}
         threading.Thread(target=self._load_worker, args=(model_dir, device, opts, graph_cache),
                          daemon=True, name="genai-load").start()
+
+    def _probe_device_load(self, model: str, device: str) -> None:
+        """Compile-check an NPU load in a child process first.
+
+        The NPU compiler can abort the native process on some model graphs
+        (observed with LFM3: a vpux-compiler LLVM error kills the process),
+        which in-process would take the whole app down silently. In the
+        child it becomes an exit code + stderr instead. On success the
+        child has warmed the on-disk compile cache (--cache_dir), so the
+        real load right after this is a fast import.
+        """
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--npu-probe", model, device]
+        else:
+            entry = Path(__file__).resolve().parent.parent / "locarc.py"
+            cmd = [sys.executable, str(entry), "--npu-probe", model, device]
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=PROBE_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(
+                f"NPU load probe timed out after {PROBE_TIMEOUT_SEC}s for {model}") from e
+        if done.returncode != 0:
+            tail = ((done.stderr or "") + (done.stdout or "")).strip()[-500:]
+            raise RuntimeError(
+                f"NPU load crashed in the device probe (exit {done.returncode}) for {model}. "
+                "The NPU compiler may not support this model yet."
+                + (f"\n{tail}" if tail else ""))
 
     def _load_worker(self, model_dir: Path, device: str, opts: dict, graph_cache: bool) -> None:
         try:
@@ -506,6 +540,27 @@ class Engine:
             return _tensor_to_png_bytes(result)
         finally:
             self._busy.release()
+
+
+def run_probe(model: str, device: str, timeout: float = 840) -> int:
+    """Child-process entry point (``--npu-probe``): load once, report by exit code."""
+    eng = Engine()
+    try:
+        eng.load(model, device, _skip_probe=True)
+    except Exception as e:
+        print(f"probe load raised: {e}", flush=True)
+        return 2
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        state = eng.status()["load_state"]
+        if state == "ready":
+            return 0
+        if state == "failed":
+            print(f"probe load failed: {eng.status().get('load_error')}", flush=True)
+            return 2
+        time.sleep(2)
+    print("probe timed out", flush=True)
+    return 2
 
 
 engine = Engine()
