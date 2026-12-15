@@ -39,6 +39,9 @@ KIND_RULES: tuple[dict, ...] = (
     # VLM/Omni exports keep the language model in openvino_language_model.xml
     # (plus *embeddings*/merger files); chat works text-only, media is a TODO.
     {"kind": "vlm", "file": "openvino_language_model.xml", "pipeline": "VLMPipeline"},
+    # Diffusion exports (SDXL/Flux) keep components in subfolders
+    # (text_encoder*/unet/vae); chat does not apply.
+    {"kind": "diffusion", "file": "unet/openvino_model.xml", "pipeline": "Text2ImagePipeline"},
     {"kind": "llm", "file": "openvino_model.xml", "pipeline": "LLMPipeline"},
 )
 
@@ -261,6 +264,30 @@ def _generation_config(params: dict) -> openvino_genai.GenerationConfig:
     return cfg
 
 
+def _tensor_to_png_bytes(tensor) -> bytes:
+    """ov.Tensor image result -> PNG bytes (NHWC/NCHW, u8/float16/float32)."""
+    shape = tuple(tensor.get_shape())
+    etype = str(tensor.get_element_type()).lower()
+    if "uint8" in etype or "u8" in etype:
+        dtype = np.uint8
+    elif "float16" in etype or "f16" in etype:
+        dtype = np.float16
+    elif "int8" in etype or "i8" in etype:
+        dtype = np.int8
+    else:
+        dtype = np.float32
+    arr = np.frombuffer(bytes(tensor.data), dtype=dtype).reshape(shape)
+    if arr.ndim == 4:
+        arr = arr[0]
+    if arr.ndim == 3 and arr.shape[0] == 3 and arr.shape[1] != 3:
+        arr = np.transpose(arr, (1, 2, 0))
+    if np.issubdtype(arr.dtype, np.floating):
+        arr = np.clip(arr * 255.0, 0, 255).astype(np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(arr)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
 class Engine:
     """One compiled model at a time, mirroring ``ovms.server`` semantics."""
 
@@ -282,6 +309,9 @@ class Engine:
         model_dir = MODELS_DIR / model
         if not model_dir.is_dir():
             raise FileNotFoundError(f"model not found: {model_dir}")
+        rule = detect_kind(model_dir)
+        if rule["kind"] == "diffusion" and device.upper().startswith("NPU"):
+            raise RuntimeError("image generation is not supported on NPU; use GPU or CPU")
         opts = dict(llm_options or {})
         with self._lock:
             if self._load_state == "loading":
@@ -289,8 +319,9 @@ class Engine:
             self._unload_locked()
             self._load_state = "loading"
             self._load_error = None
-            self._info = {"model": model, "device": device, "mode": "text_generation",
-                          "runtime_id": "genai", "llm_options": opts}
+            self._info = {"model": model, "device": device,
+                          "mode": "image_generation" if rule["kind"] == "diffusion" else "text_generation",
+                          "runtime_id": "genai", "llm_options": opts, "kind": rule["kind"]}
         threading.Thread(target=self._load_worker, args=(model_dir, device, opts, graph_cache),
                          daemon=True, name="genai-load").start()
 
@@ -299,12 +330,17 @@ class Engine:
             rule = detect_kind(model_dir)
             with self._lock:
                 self._info["kind"] = rule["kind"]
-            props = _compile_properties(device, opts, graph_cache)
-            if opts.get("continuous_batching"):
-                # opt-in only: broken on the CPU plugin in openvino-genai 2026.5.1
-                props["scheduler_config"] = _scheduler_from_options(opts)
             pipeline_cls = getattr(openvino_genai, rule["pipeline"])
-            pipe = pipeline_cls(str(model_dir), device, **props)
+            if rule["kind"] == "diffusion":
+                # component pipelines load with the plain (path, device) form;
+                # llm_options / continuous batching do not apply
+                pipe = pipeline_cls(str(model_dir), device)
+            else:
+                props = _compile_properties(device, opts, graph_cache)
+                if opts.get("continuous_batching"):
+                    # opt-in only: broken on the CPU plugin in openvino-genai 2026.5.1
+                    props["scheduler_config"] = _scheduler_from_options(opts)
+                pipe = pipeline_cls(str(model_dir), device, **props)
             with self._lock:
                 self._pipe = pipe
                 self._load_state = "ready"
@@ -364,6 +400,8 @@ class Engine:
             kind = self._info.get("kind", "llm")
         if not ready or pipe is None:
             raise RuntimeError("no model loaded")
+        if kind == "diffusion":
+            raise RuntimeError("an image model is loaded; chat is unavailable")
         if not self._busy.acquire(blocking=False):
             raise RuntimeError("a generation is already running")
 
@@ -443,6 +481,31 @@ class Engine:
                 yield chunk
         finally:
             self._cancel.set()  # client aborts the stream -> stop generating
+
+    # --------------------------------------------------------------- images
+
+    def generate_image(self, prompt: str, negative_prompt: str = "",
+                       width: int = 512, height: int = 512, steps: int = 20,
+                       guidance: float = 7.0) -> bytes:
+        """Generate one image with the loaded diffusion pipeline; PNG bytes."""
+        with self._lock:
+            pipe = self._pipe
+            ready = self._load_state == "ready"
+            kind = self._info.get("kind")
+        if not ready or pipe is None:
+            raise RuntimeError("no model loaded")
+        if kind != "diffusion":
+            raise RuntimeError("loaded model is not an image generation model")
+        if not self._busy.acquire(blocking=False):
+            raise RuntimeError("an operation is already running")
+        try:
+            result = pipe.generate(
+                prompt, width=int(width), height=int(height),
+                num_inference_steps=int(steps), guidance_scale=float(guidance),
+                negative_prompt=negative_prompt or "blurry, deformed, low quality")
+            return _tensor_to_png_bytes(result)
+        finally:
+            self._busy.release()
 
 
 engine = Engine()

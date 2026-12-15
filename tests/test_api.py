@@ -58,6 +58,13 @@ def test_genai_kind_detection(tmp_path):
     (llm / "openvino_tokenizer.xml").write_text("", encoding="utf-8")
     assert detect_kind(llm)["kind"] == "llm"
 
+    diff = tmp_path / "diff"
+    diff.mkdir()
+    (diff / "unet").mkdir()
+    (diff / "unet" / "openvino_model.xml").write_text("", encoding="utf-8")
+    assert detect_kind(diff)["kind"] == "diffusion"
+    assert detect_kind(diff)["pipeline"] == "Text2ImagePipeline"
+
     # nothing recognizable -> clear error naming the markers we looked for
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -940,3 +947,29 @@ def test_removed_webui_endpoints_are_gone():
     reset_config()
     for path in ("/api/login", "/api/logout", "/api/auth/state", "/api/shutdown"):
         assert client.get(path).status_code == 404, path
+
+
+def test_genai_image_endpoint(monkeypatch):
+    """Diffusion models serve images; chat on them is rejected."""
+    import base64 as _b64
+
+    from app import genai_engine as gemod
+
+    monkeypatch.setattr(gemod.engine, "status", lambda: {
+        "running": True, "ready": True, "pid": None, "exit_code": None,
+        "load_state": "ready", "load_error": None, "model": "sd",
+        "device": "GPU", "mode": "image_generation", "runtime_id": "genai",
+        "kind": "diffusion"})
+    monkeypatch.setattr(gemod.engine, "generate_image",
+                        lambda prompt, **kw: b"\x89PNG-fake")
+    try:
+        r = client.post("/proxy/v3/images/generations",
+                        json={"prompt": "a cat", "size": "512x512", "n": 1})
+        assert r.status_code == 200
+        item = r.json()["data"][0]
+        assert _b64.b64decode(item["b64_json"]) == b"\x89PNG-fake"
+        r = client.post("/proxy/v3/chat/completions",
+                        json={"messages": [{"role": "user", "content": "hi"}], "stream": True})
+        assert r.status_code == 503  # chat on an image model
+    finally:
+        reset_config()

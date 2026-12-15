@@ -7,6 +7,14 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 
 ## [Unreleased]
 
+### Added
+
+- Image generation through OpenVINO GenAI: diffusion models (SDXL/Flux
+  exports) load via `Text2ImagePipeline` and serve the existing image panel
+  and the OpenAI-shaped images endpoint, with local usage stats recorded.
+  Kind detection stays data-driven (a new table row); the engine rejects
+  diffusion loads on NPU and chat while an image model is loaded.
+
 ## [26.12.0] - 2026-12-14
 
 ### Added

@@ -1,10 +1,12 @@
 """FastAPI backend for the LocArc UI."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import platform
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -376,8 +378,8 @@ def api_load(body: dict, request: Request):
     preset = get_preset(model)
     device = (body.get("device") or preset.get("device") or cfg.get("target_device") or "AUTO").strip()
     mode = (body.get("mode") or preset.get("mode") or cfg.get("serve_mode") or "auto").strip()
-    if mode not in ("auto", "classic", "text_generation"):
-        raise HTTPException(400, tr(lang, "err.bad_mode", allowed="auto / classic / text_generation"))
+    if mode not in ("auto", "classic", "text_generation", "image_generation"):
+        raise HTTPException(400, tr(lang, "err.bad_mode", allowed="auto / classic / text_generation / image_generation"))
     INT_KEYS = ("max_prompt_len", "cache_size", "max_num_seqs", "max_num_batched_tokens")
     STR_KEYS = ("kv_cache_precision", "pipeline_type")
     llm_options = {}
@@ -405,7 +407,7 @@ def api_load(body: dict, request: Request):
         except (TypeError, ValueError) as e:
             raise HTTPException(400, tr(lang, "err.bad_option_number", key=k)) from e
 
-    if mode not in ("auto", "text_generation"):
+    if mode not in ("auto", "text_generation", "image_generation"):
         raise HTTPException(400, tr(lang, "err.genai_mode_unsupported", mode=mode))
     genai_opts = dict(llm_options)
     # the engine wants a real bool ("true"/"false" strings come from the preset)
@@ -554,14 +556,78 @@ def _genai_sse(messages: list, params: dict, ctx: dict | None):
                              headers={"Cache-Control": "no-cache"})
 
 
+async def _genai_image(request: Request, lang: str, eng, st: dict, cfg: dict):
+    """Serve /proxy/v3/images/generations from the loaded diffusion pipeline."""
+    def _err(msg: str, code: int):
+        return JSONResponse({"error": msg}, status_code=code)
+
+    if st.get("kind") != "diffusion":
+        return _err(tr(lang, "err.genai_diffusion_not_loaded"), 503)
+    raw = await request.body()
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+    except (ValueError, UnicodeDecodeError):
+        return _err("invalid JSON body", 400)
+    if not isinstance(data, dict):
+        return _err("invalid JSON body", 400)
+    prompt = data.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return _err(tr(lang, "err.prompt_required"), 400)
+    m = re.match(r"^(\d+)x(\d+)$", str(data.get("size") or "512x512"))
+    width, height = (int(m.group(1)), int(m.group(2))) if m else (512, 512)
+    width = max(256, min(2048, width // 8 * 8))
+    height = max(256, min(2048, height // 8 * 8))
+    try:
+        steps = max(1, min(50, int(data.get("num_inference_steps") or 20)))
+    except (TypeError, ValueError):
+        steps = 20
+    try:
+        guidance = max(0.0, min(30.0, float(data.get("guidance_scale") or 7.0)))
+    except (TypeError, ValueError):
+        guidance = 7.0
+    try:
+        count = max(1, min(4, int(data.get("n") or 1)))
+    except (TypeError, ValueError):
+        count = 1
+    negative = data.get("negative_prompt") or ""
+
+    def job():
+        t0 = time.perf_counter()
+        items = []
+        for _ in range(count):
+            png = eng.generate_image(prompt, negative_prompt=str(negative),
+                                     width=width, height=height,
+                                     steps=steps, guidance=guidance)
+            items.append({"b64_json": base64.b64encode(png).decode(),
+                          "revised_prompt": prompt})
+        return items, int((time.perf_counter() - t0) * 1000)
+
+    try:
+        items, total_ms = await run_in_threadpool(job)
+    except Exception as e:
+        return _err(str(e)[:500], 400)
+    if cfg.get("stats_enabled", True) is not False:
+        statsvc.record({"kind": "image",
+                        "model": str(data.get("model") or st.get("model") or ""),
+                        "mode": "image_generation",
+                        "device": str(st.get("device") or ""), "runtime": "genai",
+                        "ok": True, "total_ms": total_ms})
+    return JSONResponse({"created": int(time.time()), "data": items})
+
+
 async def _genai_proxy(path: str, request: Request, cfg: dict):
-    """Serve /proxy chat completions from the in-process engine (no OVMS)."""
+    """Serve /proxy chat completions and image generations in-process."""
     lang = _lang(request)
+    eng = genai_mod.engine
+    st = eng.status()
+    if not st.get("ready"):
+        raise HTTPException(503, tr(lang, "err.genai_not_loaded"))
+    if path == "v3/images/generations":
+        return await _genai_image(request, lang, eng, st, cfg)
     if path not in ("v3/chat/completions", "v3/completions"):
         raise HTTPException(503, tr(lang, "err.genai_path_unsupported"))
-    eng = genai_mod.engine
-    if not eng.status().get("ready"):
-        raise HTTPException(503, tr(lang, "err.genai_not_loaded"))
+    if st.get("kind") == "diffusion":
+        raise HTTPException(503, tr(lang, "err.genai_chat_on_image_model"))
     raw = await request.body()
     try:
         data = json.loads(raw.decode("utf-8")) if raw else {}

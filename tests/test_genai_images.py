@@ -2,9 +2,10 @@
 import base64
 import io
 
+import numpy as np
 from PIL import Image
 
-from app.genai_engine import _image_tensors
+from app.genai_engine import _image_tensors, _tensor_to_png_bytes
 
 
 def _data_url(color=(255, 0, 0), size=(3, 2)):
@@ -37,3 +38,14 @@ def test_text_parts_flatten_without_images():
         {"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}]
     clean, tensors = _image_tensors(messages)
     assert clean[0]["content"] == "a b" and tensors == []
+
+
+def test_tensor_to_png_bytes_roundtrip():
+    import openvino as ov
+
+    arr = np.zeros((1, 4, 6, 3), dtype=np.uint8)
+    arr[..., 0] = 255  # red
+    png = _tensor_to_png_bytes(ov.Tensor(arr))
+    img = Image.open(io.BytesIO(png))
+    assert img.size == (6, 4) and img.mode == "RGB"
+    assert img.getpixel((0, 0)) == (255, 0, 0)
