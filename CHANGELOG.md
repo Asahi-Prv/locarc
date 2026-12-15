@@ -7,6 +7,8 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 
 ## [Unreleased]
 
+## [26.12.1] - 2026-12-15
+
 ### Added
 
 - Image generation through OpenVINO GenAI: diffusion models (SDXL/Flux
@@ -14,6 +16,10 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
   and the OpenAI-shaped images endpoint, with local usage stats recorded.
   Kind detection stays data-driven (a new table row); the engine rejects
   diffusion loads on NPU and chat while an image model is loaded.
+- Device picker now shows card names (e.g. `GPU — Intel(R) Arc(TM) B570`)
+  from the engine's device list, so multiple same-model GPUs are
+  distinguishable by index. True multi-GPU distributed loading remains
+  future work and is not yet validated on multi-GPU hardware.
 
 ## [26.12.0] - 2026-12-14
 
@@ -785,7 +791,7 @@ and the project uses [Calendar Versioning](https://calver.org/) (`YY.MM.MICRO`).
 - One-click Windows build (PyInstaller spec) with CI lint/tests, executable smoke test, and
   automatic GitHub releases.
 
-[Unreleased]: https://github.com/Asahi-Prv/locarc/compare/v26.12.0...HEAD
+[Unreleased]: https://github.com/Asahi-Prv/locarc/compare/v26.12.1...HEAD
 [2.0.1]: https://github.com/Asahi-Prv/locarc/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Asahi-Prv/locarc/compare/v1.14.2...v2.0.0
 [1.12.2]: https://github.com/Asahi-Prv/i-AI-Studio/compare/v1.12.1...v1.12.2
